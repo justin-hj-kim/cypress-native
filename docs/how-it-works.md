@@ -62,6 +62,13 @@ If the third fails, it swipes the element towards the middle of its list (`Swipe
 
 Key presses go to whatever has the focus, so typing into the wrong field looks like success. `Session.act` taps the field first, unless it already has the focus, and waits until it does.
 
+**One tap, never two.** `Session.focus` taps once, then waits for as long as the command may take. By then Android has handed the tap to the app, so a field that still has no focus is slow, or isn't a text field. It used to tap again after 0.7 seconds. That opened a slow search screen two to four times.
+
+- The signs of a [slow feed](#the-end-of-a-list-and-slow-feeds) can't tell when a second tap would be right. They show that an app is loading, but a slow field usually loads nothing, so no sign doesn't mean that the tap was missed.
+- A field that needs longer than the command's 4 seconds needs `{ timeout }`, as with any Cypress command.
+- Typing into something that only opens a search screen fails, and the message says so. Tap it, then type into the field on the new screen.
+- If the tap closed the keyboard and the field never took the focus, the message suggests `cy.mobile.hideKeyboard()`.
+
 **A web page can be wrong about it.** It keeps saying that its field has the focus after the user has moved to a field outside the page, and Android's own `findFocus()` believes it. A note app with a title above a web editor is enough to run into this. So:
 
 - If anything outside the page has the focus, the page doesn't (`toMobileTree`, and `focusedField` in the helper).

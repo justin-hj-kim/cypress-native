@@ -30,6 +30,7 @@
         <data android:scheme="cypress-native-demo" android:host="web" />
         <data android:scheme="cypress-native-demo" android:host="panes" />
         <data android:scheme="cypress-native-demo" android:host="floating" />
+        <data android:scheme="cypress-native-demo" android:host="slow" />
       </intent-filter>
     </activity>
   </application>

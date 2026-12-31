@@ -10,7 +10,9 @@ import type { Request, Response, Target } from './protocol'
 import { isInView, MAX_NUDGES, nameOf, Swiper, type SearchResult } from './swiper'
 
 const POLL_MS = 40
-const FOCUS_RETRY_MS = 700
+const NO_FOCUS = 'it did not take focus when tapped, so it may not be a text field. ' +
+  'If it opens another screen to type in, tap it and type into the field there. If it is slow, give the command a longer timeout'
+const ONLY_CLOSED = 'The tap closed the keyboard, so cy.mobile.hideKeyboard() before it may help'
 /** How long the keyboard may take to appear after a field takes focus, and to go away. */
 const KEYBOARD_MS = 1_500
 /** How long it may take to go away after a touch that closes it. Measured: up to 0.05 seconds. */
@@ -45,6 +47,9 @@ export interface SessionOptions {
   projectRoot: string
   screenshotsFolder: string
 }
+
+/** Where to touch an element, and the screen that this was read from. */
+interface Ready { point: Point; node: MobileNode; snapshot: Snapshot }
 
 /** Runs requests from the spec against a device, waiting for elements to be ready first. */
 export class Session {
@@ -212,13 +217,13 @@ export class Session {
       await driver.copyText(node.id).catch(async (error) => {
         // Some text fields only allow copying while they have focus.
         if (node.role !== 'textbox' || node.focused) throw error
-        await this.focus(request, point, deadline)
+        await this.focus(request, ready, deadline)
         await driver.copyText(node.id)
       })
     }
     if (action.kind === 'type' || action.kind === 'clear' || action.kind === 'paste') {
       if (!node.focused) {
-        await this.focus(request, point, deadline)
+        await this.focus(request, ready, deadline)
         // The tap left the cursor in the middle of whatever text was there.
         if (action.kind !== 'clear') await driver.moveCursorToEnd()
       }
@@ -257,7 +262,7 @@ export class Session {
   /** Waits until the element is enabled, still and touchable, and swipes it into view if it is not. */
   private async waitUntilReady(
     { target, action, force, autoSwipe }: Request & { op: 'act' }, deadline: number, signal?: AbortSignal,
-  ): Promise<{ point: Point; node: MobileNode; snapshot: Snapshot } | (Response & { status: 'gone' | 'error' })> {
+  ): Promise<Ready | (Response & { status: 'gone' | 'error' })> {
     const canSwipe = this.searchMs > 0 && autoSwipe !== false
     const tried = {}
     let isCentered = false
@@ -385,21 +390,18 @@ export class Session {
     return { ...(await this.settled()), swipes: result.swipes }
   }
 
-  /** Taps the field until it has focus. A tap that lands elsewhere is repeated where the field is now. */
-  private async focus(request: Request & { op: 'act' }, point: Point, deadline: number): Promise<void> {
+  /**
+   * Taps the field once and waits until it has focus. Never taps again: Android has handed the tap to the app by then,
+   * so a field without focus is slow, or no text field. A second tap could open something twice.
+   */
+  private async focus(request: Request & { op: 'act' }, { point, snapshot: before }: Ready, deadline: number): Promise<void> {
+    await this.options.driver.tap(...point)
     for (;;) {
-      await this.options.driver.tap(...point)
-      const retryAt = Date.now() + FOCUS_RETRY_MS
-      while (Date.now() < retryAt) {
-        const path = pathTo((await this.observe()).roots, request.target.id)
-        if (path && (last(path).focused || last(path).maybeFocused)) return
-        await sleep(POLL_MS)
-      }
-      const ready = await this.waitUntilReady(request, deadline)
-      if ('status' in ready || Date.now() >= deadline) {
-        throw new Error('it did not take focus when tapped, so it may not be a text field')
-      }
-      point = ready.point
+      const snapshot = await this.observe()
+      const path = pathTo(snapshot.roots, request.target.id)
+      if (path && (last(path).focused || last(path).maybeFocused)) return
+      if (Date.now() >= deadline) throw new Error(before.keyboard && !snapshot.keyboard ? `${NO_FOCUS}. ${ONLY_CLOSED}` : NO_FOCUS)
+      await sleep(POLL_MS)
     }
   }
 

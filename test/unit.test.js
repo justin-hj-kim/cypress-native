@@ -148,21 +148,31 @@ test('refuses a reused list row that now shows something else', async () => {
   assert.equal(taps(driver).length, 0)
 })
 
-test('taps a field again when the first tap focused something else', async () => {
-  const field = node({ role: 'textbox' })
-  const focused = { roots: [node({ role: 'textbox', focused: true })] }
-  let tapped = 0
-  const driver = fakeDriver([], {
-    tap: async () => { tapped += 1 },
-    observe: async () => ({
-      hash: 'x', screen: { width: 1000, height: 2000, scale: 2 }, ...(tapped >= 2 ? focused : { roots: [field] }),
-    }),
-  })
-  const response = await session(driver).handle(
-    { op: 'act', target: target(field), action: { kind: 'type', keys: [{ text: 'hi' }] }, timeout: 3000 })
-  assert.equal(response.status, 'ok')
-  assert.equal(tapped, 2)
-  assert.deepEqual(driver.calls.map(([name]) => name).slice(-2), ['moveCursorToEnd', 'typeText']) // Tapping put it mid-text.
+test('taps a field once, and waits for it to take focus', async () => {
+  const keyboard = [0, 1200, 1000, 800]
+  const field = node({ id: 'field', role: 'textbox' })
+  const other = node({ id: 'other', bounds: [100, 300, 200, 100], focused: true })
+  /** `then` shows after the tap, and the field has focus `ms` after it. */
+  const run = async (before, then, ms) => {
+    const taps = []
+    const driver = fakeDriver([], { tap: async () => { taps.push(Date.now()) }, observe: async () => {
+      const hasFocus = taps.length && Date.now() - taps[0] >= ms
+      const screen = hasFocus ? { roots: [{ ...field, focused: true }], keyboard } : taps.length ? then : before
+      return { hash: 'x', screen: { width: 1000, height: 2000, scale: 2 }, ...screen }
+    } })
+    const request = { op: 'act', target: target(field), action: { kind: 'type', keys: [{ text: 'hi' }] }, timeout: 2000 }
+    const { status, message } = await session(driver).handle(request)
+    assert.equal(taps.length, 1)
+    if (status === 'ok') assert.deepEqual(driver.calls.map(([name]) => name).slice(-2), ['moveCursorToEnd', 'typeText'])
+    return message
+  }
+  const still = { roots: [field] }
+  assert.equal(await run(still, still, 0), undefined)
+  assert.equal(await run(still, still, 1400), undefined) // Slow.
+  assert.equal(await run({ ...still, keyboard }, still, 1400), undefined) // Slow, and the keyboard closes meanwhile.
+  assert.match(await run(still, { roots: [field, other] }, 9999), /did not take focus/)
+  assert.match(await run(still, { roots: [node({ id: 'search page' })] }, 9999), /opens another screen/)
+  assert.match(await run({ ...still, keyboard }, still, 9999), /hideKeyboard/)
 })
 
 test('copies from a text field that only allows it with focus', async () => {

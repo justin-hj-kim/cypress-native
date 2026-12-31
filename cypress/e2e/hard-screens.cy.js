@@ -55,4 +55,19 @@ describe('Hard screens', () => {
     cy.mobile.swipeUntil('up', { text: 'Post 50' }).tap()
     expectTapped('Post 50')
   })
+
+  it('taps a field once, however long it takes to react', () => {
+    open('slow?ms=1600')
+    cy.mobile.getByTestId('late').type('Hello').should('have.value', 'Hello')
+    cy.mobile.getByTestId('status').should('have.text', 'Late taps: 1')
+    cy.mobile.getByTestId('frozen').type('Hello').should('have.value', 'Hello')
+    cy.mobile.getByTestId('status').should('have.text', 'Frozen taps: 1')
+  })
+
+  it('types into the search screen that a field opens', () => {
+    open('slow?ms=1600')
+    cy.mobile.getByTestId('opener').tap()
+    cy.mobile.getByTestId('search').type('Hello').should('have.value', 'Hello')
+    cy.mobile.getByTestId('opened').should('have.text', 'Opened 1')
+  })
 })

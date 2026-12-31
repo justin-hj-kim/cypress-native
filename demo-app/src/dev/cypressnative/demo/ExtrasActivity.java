@@ -2,11 +2,13 @@ package dev.cypressnative.demo;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebView;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
@@ -19,7 +21,8 @@ import android.widget.TextView;
 /**
  * More screens that are hard to test. Opened with cypress-native-demo:// and one of:
  * web (a web page with fixed bars), panes (two lists next to each other, as on tablets),
- * floating (a button on top of a list, a photo to double-tap, and a field whose keyboard closes on Enter).
+ * floating (a button on top of a list, a photo to double-tap, and a field whose keyboard closes on Enter),
+ * slow (text fields that take ?ms= to react to a tap, and count the taps they get).
  */
 public class ExtrasActivity extends Activity {
     private TextView status;
@@ -30,7 +33,8 @@ public class ExtrasActivity extends Activity {
         status.setId(R.id.status);
         status.setText("Nothing tapped");
         String screen = getIntent().getData().getHost();
-        View content = screen.equals("web") ? web() : screen.equals("panes") ? panes() : floating();
+        View content = screen.equals("web") ? web() : screen.equals("panes") ? panes()
+                : screen.equals("slow") ? slow() : floating();
         content.setFitsSystemWindows(true);
         setContentView(content);
     }
@@ -81,6 +85,56 @@ public class ExtrasActivity extends Activity {
         corner.bottomMargin = dp(16);
         stack.addView(add, corner);
         return column(status, search, photo, stack);
+    }
+
+    private View slow() {
+        int ms = Integer.parseInt(getIntent().getData().getQueryParameter("ms"));
+        FrameLayout stack = new FrameLayout(this);
+
+        // The whole app stands still, as on a busy device.
+        EditText frozen = slowField(R.id.frozen, "Frozen");
+        frozen.setOnFocusChangeListener((view, hasFocus) -> { if (hasFocus) SystemClock.sleep(ms); });
+
+        // The app runs on, but gives the field focus late.
+        EditText late = slowField(R.id.late, "Late");
+        late.setFocusable(false);
+        late.setOnClickListener(view -> view.postDelayed(() -> {
+            view.setFocusableInTouchMode(true);
+            view.requestFocus();
+            getSystemService(InputMethodManager.class).showSoftInput(view, 0);
+        }, ms));
+
+        // Looks like a field, but opens a search screen that has the real one.
+        int[] opened = {0};
+        EditText opener = slowField(R.id.opener, "Opener");
+        opener.setFocusable(false);
+        opener.setOnClickListener(view -> view.postDelayed(() -> {
+            opened[0]++;
+            EditText search = new EditText(this);
+            search.setId(R.id.search);
+            search.setHint("Search");
+            TextView count = new TextView(this);
+            count.setId(R.id.opened);
+            count.setText("Opened " + opened[0]);
+            View page = column(count, search, new View(this));
+            page.setBackgroundColor(0xffffffff);
+            page.setClickable(true);
+            stack.addView(page);
+        }, ms));
+        stack.addView(column(frozen, late, opener, new View(this)));
+        return column(status, stack);
+    }
+
+    private EditText slowField(int id, String name) {
+        EditText field = new EditText(this);
+        field.setId(id);
+        field.setHint(name);
+        int[] taps = {0};
+        field.setOnTouchListener((view, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) status.setText(name + " taps: " + ++taps[0]);
+            return false;
+        });
+        return field;
     }
 
     /** The last view takes the space that is left. */

@@ -13,4 +13,8 @@
   <item name="search" type="id" />
   <item name="photo" type="id" />
   <item name="add" type="id" />
+  <item name="frozen" type="id" />
+  <item name="late" type="id" />
+  <item name="opener" type="id" />
+  <item name="opened" type="id" />
 </resources>
