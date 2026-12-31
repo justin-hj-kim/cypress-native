@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { MobileDriver, MobileNode, ObserveOptions, Snapshot, SwipeDirection } from './driver/types'
 import {
-  center, contains, coverAt, findLane, isVertical, last, mainSwipeable, opposite, paths, pathTo, visibleBounds, type Path, type Point,
+  center, contains, coverAt, findLane, isListInView, isVertical, last, mainSwipeable, opposite, paths, pathTo, visibleBounds, type Path, type Point,
 } from './geometry'
 import { TrafficWatch } from './traffic'
 
@@ -288,8 +288,9 @@ function hasMoved(before: Path, after: Path, { screen }: Snapshot): boolean {
 /** Lists a search of the main one does not look into, to name them when nothing is found. */
 function otherLists(snapshot: Snapshot, searched?: Path): string[] {
   return [...paths(snapshot.roots)]
+    .filter((path) => last(path).visible && last(path).swipes && isListInView(snapshot, path))
     .map((path) => last(path))
-    .filter((node) => node.visible && node.swipes && node.id !== searched?.[searched.length - 1].id)
+    .filter((node) => node.id !== searched?.[searched.length - 1].id)
     .map((node) => nameOf(node) + (node.swipes!.some(isVertical) ? '' : ' (sideways)'))
 }
 

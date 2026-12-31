@@ -31,6 +31,7 @@
   "scripts": {
     "build": "tsc -p .",
     "cy:wikipedia": "npm run build && cypress run --config-file cypress/real-apps/wikipedia.config.js",
+    "cy:joplin": "npm run build && cypress run --config-file cypress/real-apps/joplin.config.js",
     "build:helper": "./scripts/build-helper.sh",
     "build:demo": "./scripts/build-demo-app.sh",
     "test:unit": "npm run build && node --test test/*.test.js",

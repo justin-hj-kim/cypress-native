@@ -204,9 +204,20 @@ export class Session {
     if (action.kind === 'doubleTap') await driver.doubleTap(...point)
     if (action.kind === 'longPress') await driver.tap(...point, action.durationMs)
     if (action.kind === 'swipe') await this.swiper.swipe(action.direction, action.distance, action.durationMs, node.id)
-    if (action.kind === 'copy') await driver.copyText(node.id)
+    if (action.kind === 'copy') {
+      await driver.copyText(node.id).catch(async (error) => {
+        // Some text fields only allow copying while they have focus.
+        if (node.role !== 'textbox' || node.focused) throw error
+        await this.focus(request, point, deadline)
+        await driver.copyText(node.id)
+      })
+    }
     if (action.kind === 'type' || action.kind === 'clear' || action.kind === 'paste') {
-      if (!node.focused) await this.focus(request, point, deadline)
+      if (!node.focused) {
+        await this.focus(request, point, deadline)
+        // The tap left the cursor in the middle of whatever text was there.
+        if (action.kind !== 'clear') await driver.moveCursorToEnd()
+      }
       if (action.kind === 'clear') await driver.setText('')
       else if (action.kind === 'paste') await driver.paste()
       else {
@@ -357,7 +368,7 @@ export class Session {
       const retryAt = Date.now() + FOCUS_RETRY_MS
       while (Date.now() < retryAt) {
         const path = pathTo((await this.observe()).roots, request.target.id)
-        if (path && last(path).focused) return
+        if (path && (last(path).focused || last(path).maybeFocused)) return
         await sleep(POLL_MS)
       }
       const ready = await this.waitUntilReady(request, deadline)
@@ -421,7 +432,7 @@ function explain(locator: Locator, result: SearchResult, limit: number, directio
 }
 
 function hasFocusedField(nodes: MobileNode[]): boolean {
-  return nodes.some((node) => (node.focused && node.role === 'textbox') || hasFocusedField(node.children))
+  return nodes.some((node) => ((node.focused || node.maybeFocused) && node.role === 'textbox') || hasFocusedField(node.children))
 }
 
 /** Lists reuse the same native view for different rows, so a matching id alone is not enough. */

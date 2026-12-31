@@ -16,6 +16,9 @@ const LANES = [0.5, 0.3, 0.7, 0.12, 0.88]
 const SAMPLES = 48
 /** How much of a list another one inside it has to take up to be the one that a swipe moves. */
 const FILLS = 0.6
+/** To see how much of a list is covered, this many points across and down are checked. */
+const GRID = 8
+const LEAST_IN_VIEW = 0.2
 
 export const last = (path: Path): MobileNode => path[path.length - 1]
 export const isVertical = (direction: SwipeDirection) => direction === 'up' || direction === 'down'
@@ -194,7 +197,26 @@ function gradeStart(snapshot: Snapshot, vertical: boolean, point: Point, unsure:
 }
 
 /**
- * What a swipe on the page moves: the largest list or page that swipes that way, in the window that takes input.
+ * How much of an element can be seen, from 0 to 1. Android calls an element visible even if another one is right in
+ * front of it, such as a closed side menu behind the page.
+ */
+export function shareInView(snapshot: Snapshot, path: Path): number {
+  const bounds = last(path).visible ? visibleBounds(path, snapshot) : undefined
+  if (!bounds) return 0
+  const [x, y, width, height] = bounds
+  let free = 0
+  for (let i = 0; i < GRID * GRID; i++) {
+    const point: Point = [x + width * ((i % GRID) + 0.5) / GRID, y + height * (Math.floor(i / GRID) + 0.5) / GRID]
+    if (!(snapshot.keyboard && contains(snapshot.keyboard, point)) && !coverAt(snapshot, path, point)) free++
+  }
+  return free / (GRID * GRID)
+}
+
+/** False for a list behind the page. What shows through the gaps is not enough to use it. */
+export const isListInView = (snapshot: Snapshot, path: Path) => shareInView(snapshot, path) >= LEAST_IN_VIEW
+
+/**
+ * What a swipe on the page moves: the list or page of which the most can be seen, in the window that takes input.
  * If one inside it fills most of it, that one: apps wrap their lists in pagers and refresh areas, and a finger lands on
  * the list. Prefers lists that can still move in this direction.
  */
@@ -207,7 +229,8 @@ export function mainSwipeable(snapshot: Snapshot, direction: SwipeDirection): Pa
     const node = last(path)
     if (!node.visible || !node.swipes?.some((way) => isVertical(way) === isVertical(direction))) continue
     const bounds = visibleBounds(path, snapshot)
-    if (bounds) lists.push({ path, size: bounds[2] * bounds[3] })
+    const share = bounds ? shareInView(snapshot, path) : 0
+    if (bounds && share >= LEAST_IN_VIEW) lists.push({ path, size: bounds[2] * bounds[3] * share })
   }
   const movable = lists.filter(({ path }) => last(path).swipes!.includes(direction))
   const [first, ...others] = (movable.length ? movable : lists).sort((a, b) => b.size - a.size)

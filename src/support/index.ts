@@ -87,6 +87,8 @@ const DEVICE_REQUEST_TIMEOUT = 60_000
 const LAUNCH_TIMEOUT = 330_000
 const SWIPE_DISTANCE = 0.7
 const ANSWER_MARGIN = 10_000
+/** Allowed per key, on top of that. A device types about 30 a second. */
+const KEY_MS = 150
 /** More than any search may take, since the plugin decides when to stop. */
 const SEARCH_TIMEOUT = 330_000
 const SWIPE_UNTIL_TIMEOUT = 60_000
@@ -271,7 +273,8 @@ function act(
       }
     }
   }
-  return cy.wrap(run(), { log: false, timeout: timeout + ANSWER_MARGIN })
+  const keys = action.kind === 'type' ? action.keys.reduce((sum, key) => sum + ('text' in key ? key.text.length : 1), 0) : 0
+  return cy.wrap(run(), { log: false, timeout: timeout + ANSWER_MARGIN + keys * KEY_MS })
 }
 
 const isMirrored = ($subject: unknown): $subject is Located => !!nodeOf(($subject as JQuery | undefined)?.[0])

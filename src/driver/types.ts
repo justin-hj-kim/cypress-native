@@ -15,6 +15,8 @@ export interface MobileNode {
   enabled: boolean
   visible: boolean
   focused: boolean
+  /** Says it has focus, but nothing confirms it. Web pages remember a focused field while they do not have focus. */
+  maybeFocused?: boolean
   password: boolean
   /** Reacts to a tap itself, instead of passing it on to what is behind it. */
   clickable?: boolean
@@ -106,7 +108,9 @@ export interface MobileDriver {
   reveal(id: string): Promise<boolean>
   /** Network traffic of an app, or of the one in front. Leave out where the platform does not tell. */
   traffic?(appId?: string): Promise<Traffic | undefined>
-  /** Types into the focused field, after whatever it already holds. */
+  /** Puts the cursor of the focused field after its text. */
+  moveCursorToEnd(): Promise<void>
+  /** Types into the focused field, at the cursor. */
   typeText(text: string): Promise<void>
   /** Replaces the focused field's text. */
   setText(text: string): Promise<void>

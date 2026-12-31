@@ -5,11 +5,13 @@ import type {
 import { Adb, findSdk, shellQuote } from './adb'
 import { resolveDevice, type DeviceChoice } from './emulator'
 import { Helper } from './helper'
-import { toMobileNode, type AndroidNode } from './nodes'
+import { toMobileTree, type AndroidNode } from './nodes'
 import { permissionCommands } from './permissions'
 
 /** Pixels per dp of the picture in Cypress. One dp is shown as one CSS pixel, which is two real ones on most laptops. */
 const IMAGE_SCALE = 2
+/** Characters. About 4 seconds of typing. */
+const TYPE_AT_ONCE = 100
 const INSTALL_TIMEOUT = 120_000
 const LAUNCH_TIMEOUT = 20_000
 const RESTART_AFTER_MS = 700
@@ -87,13 +89,14 @@ export class AndroidDriver implements MobileDriver {
     // While a screen opens, none may have focus yet, or none may be there at all.
     const front = windows.find((window) => window.focused) ?? windows.filter((window) => window.root).pop()
     this.front = front?.root?.package ?? this.front
+    const keyboard = windows.find((window) => window.type === 'keyboard')?.bounds
     return {
       hash: raw.hash,
       image: raw.image,
       screen: { width, height, scale: density / 160 },
-      keyboard: windows.find((window) => window.type === 'keyboard')?.bounds,
+      keyboard,
       focusedRoot: windows.find((window) => window.focused)?.root?.id,
-      roots: windows.flatMap((window) => (window.root ? [toMobileNode(window.root)] : [])),
+      roots: windows.flatMap((window) => (window.root ? [toMobileTree(window.root, !!keyboard)] : [])),
     }
   }
 
@@ -220,8 +223,16 @@ export class AndroidDriver implements MobileDriver {
     return { appId: app, sentBytes, sentPackets, receivedBytes, receivedPackets }
   }
 
+  async moveCursorToEnd(): Promise<void> {
+    await this.helper.call('cursorToEnd')
+  }
+
   async typeText(text: string): Promise<void> {
-    await this.helper.call('type', { text })
+    // In parts, because the device types one key at a time and has to answer within a time limit.
+    const characters = Array.from(text)
+    for (let i = 0; i < characters.length; i += TYPE_AT_ONCE) {
+      await this.helper.call('type', { text: characters.slice(i, i + TYPE_AT_ONCE).join('') })
+    }
   }
 
   async setText(text: string): Promise<void> {

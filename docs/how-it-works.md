@@ -42,7 +42,7 @@ The server answers a failed command with HTTP 200 and `status: 'error'` in the b
 
 Everything comes from Android's accessibility information, the same that screen readers use. For each element: its text, label, id, type, position, whether it is enabled, whether it can be tapped, which ways it can still be swiped, and its drawing order among its siblings.
 
-This is why it isn't tied to one app: nothing in `src/` looks for a particular name, text or layout. **Keep it that way.** If a fix only works because of how the demo app or Wikipedia is built, it is the wrong fix.
+This is why it isn't tied to one app: nothing in `src/` looks for a particular name, text or layout. **Keep it that way.** If a fix only works because of how the demo app, Wikipedia or Joplin is built, it is the wrong fix.
 
 The picture in Cypress is only for people. Nothing is ever found or measured on it. It has 2 pixels per dp (`IMAGE_SCALE`), so that it is sharp on a Retina display at 100% zoom. Android measures sizes in dp, and one dp is shown as one CSS pixel. A fixed size in pixels looks fine on a phone and blurry on a tablet. Reading the screen with this picture took about 10 ms longer on a tablet than with a much smaller one, and test runs took the same time.
 
@@ -58,15 +58,31 @@ It is also the ceiling. What an app leaves out of its accessibility information 
 
 If the third fails, it swipes the element towards the middle of its list (`Swiper.bringCloser`). If that doesn't help, it looks for another spot on the element that is free. If there is none, the command fails and names what is in the way. `{ force: true }` skips the third check.
 
+## Typing: which field has the focus
+
+Key presses go to whatever has the focus, so typing into the wrong field looks like success. `Session.act` taps the field first, unless it already has the focus, and waits until it does.
+
+**A web page can be wrong about it.** It keeps saying that its field has the focus after the user has moved to a field outside the page, and Android's own `findFocus()` believes it. A note app with a title above a web editor is enough to run into this. So:
+
+- If anything outside the page has the focus, the page doesn't (`toMobileTree`, and `focusedField` in the helper).
+- If nothing else has it and no keyboard is showing, the field is only marked `maybeFocused`, and gets tapped to be sure.
+
+**Where the text goes.** The tap leaves the cursor in the middle of a long text, so it is moved to the end. A field that already had the focus keeps its cursor where the test left it.
+
+**Speed.** The device types about 30 characters a second. Text is sent in parts of 100 (`TYPE_AT_ONCE`), and `.type()` gets more time the longer the text is (`KEY_MS`).
+
+Some fields can only be copied from while they have the focus. `.copy()` taps those first, but only after a refusal.
+
 ## Which list is swiped: the main list
 
 Used when a test doesn't say which list it means: `cy.mobile.swipe()`, `cy.mobile.swipeUntil()`, and the automatic search. See `mainSwipeable`.
 
 1. Take the window that has input focus. A dialog or sheet with focus hides everything behind it, because a swipe behind it could close it.
 2. In there, take every visible element that Android says can be swiped along the direction asked for. A page that scrolls counts.
-3. Prefer those that can still move that way.
-4. Of those, take the one that covers the most of the screen.
-5. If another one inside it fills at least 60% of it (`FILLS`), take that one. Apps wrap lists in pagers and pull-to-refresh areas, and a finger lands on the list.
+3. Leave out those of which less than 20% can be seen (`LEAST_IN_VIEW`). Android calls an element visible even if another one is right in front of it. Joplin keeps its closed side menu behind the page like that, and the list in there used to be taken for the main one.
+4. Prefer those that can still move that way.
+5. Of those, take the one of which the most can be seen. `shareInView` checks 64 points on each.
+6. If another one inside it fills at least 60% of it (`FILLS`), take that one. Apps wrap lists in pagers and pull-to-refresh areas, and a finger lands on the list.
 
 **Limits**
 
@@ -152,6 +168,8 @@ Swipes start where nothing overlaps, so they don't begin on a bar that would not
 - **Hiding the keyboard** presses Back, and only right after checking that a keyboard is showing. Without one, Back leaves the screen. `{ key: 'enter' }` taps the Done key itself, because the Enter key of a real keyboard submits but leaves the keyboard open. The Done key is found by the name that Google's keyboard gives it.
 - **Permission alerts** are answered before the app starts, by granting or refusing through adb. A relaunch in the same test keeps what the user answered, unless that launch says what to do.
 - **Closing an app while its screen is being read** makes Android wait 5 seconds for an answer. `AndroidDriver.withoutReading` prevents it. Anything new that closes an app has to go through it.
+- **`launchApp()` stops the app at once**, like Force stop in Android's settings. What the app hasn't written to the device yet is lost, even if its screen already says saved. Joplin needed a moment after saving a setting.
+- **With the keyboard open, the first tap on a list may only close the keyboard.** React Native lists do that unless the app turns it off, and a person has to tap twice too. The plugin doesn't tap again by itself, because it can't tell that from a tap that worked. Call `cy.mobile.hideKeyboard()` first.
 - **`uninstallApp()`, `terminateApp()` and `launchApp()`** use the `appId` option when they get no app id, never whichever app is on the screen.
 
 ## What has been tested
@@ -161,12 +179,13 @@ Swipes start where nothing overlaps, so they don't begin on a bar that would not
 | Phone, Android API 37 emulator | All suites, also with a screen cut down to 1080 x 1500 |
 | Tablet, Android API 37 emulator, 2560 x 1600 | All suites, once with a tablet that is built sideways and once with one that is built upright |
 | Two apps side by side on a tablet | By hand: a search and a tap in the app that has the focus. No test for it yet |
-| Real apps | Wikipedia, on the phone and both tablets. Android's Settings and Files for the choice of list only |
-| Not tested | Other Android versions, physical devices, foldables, apps in floating windows, React Native apps, iOS |
+| Real apps | Wikipedia, on the phone and both tablets. Joplin, on two phones and the sideways tablet. Android's Settings and Files for the choice of list only |
+| React Native | Joplin 3.7.15 (React Native 0.86) only: notes, a web editor, settings, dialogs and a side menu. No long React Native feed yet. Bluesky was opened too, but shows nothing without an account |
+| Not tested | Other Android versions, physical devices, foldables, apps in floating windows, iOS |
 
 ## How to check a change
 
-`npm run test:unit` needs no device. `npm run cy:run` runs the demo app. `npm run cy:must-fail` has to fail in every test, with a readable message. `npm run cy:wikipedia` runs a real app.
+`npm run test:unit` needs no device. `npm run cy:run` runs the demo app. `npm run cy:must-fail` has to fail in every test, with a readable message. `npm run cy:wikipedia` and `npm run cy:joplin` run real apps.
 
 - Prove a new test by watching it fail on the old code.
 - Run changes to swiping, lists or rotation on a tablet too. Create one in Android Studio > Device Manager, and choose it with `ANDROID_SERIAL=emulator-5556 npm run cy:run`. Without one, a second phone emulator can pass for an upright tablet: `adb -s emulator-5556 shell "wm size 1600x2560; wm density 320"`, and `wm size reset; wm density reset` afterwards.

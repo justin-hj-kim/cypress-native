@@ -71,6 +71,7 @@ final class Device {
             case "doubleTap": return doubleTap(args.getInt("x"), args.getInt("y"));
             case "swipe": return swipe(args);
             case "type": return type(args.getString("text"));
+            case "cursorToEnd": return cursorToEnd();
             case "setText": return setFocusedText(args.getString("text"));
             case "key": return key(args.getInt("code"));
             case "hideKeyboard": return hideKeyboard(args.optInt("code", KeyEvent.KEYCODE_BACK));
@@ -414,24 +415,37 @@ final class Device {
         return true;
     }
 
+    private boolean cursorToEnd() {
+        AccessibilityNodeInfo field = focusedField();
+        if (field.isShowingHintText() || field.getText() == null) return true;
+        Bundle args = new Bundle();
+        args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, field.getText().length());
+        args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, field.getText().length());
+        return field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args);
+    }
+
     private boolean setFocusedText(String text) {
         return setText(focusedField(), text);
     }
 
     private AccessibilityNodeInfo focusedField() {
         clearCache();
-        AccessibilityNodeInfo field = ui.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-        // For web content this is the web view itself, which holds the field that really has focus.
-        if (field != null && !field.isEditable()) field = focusedFieldIn(field);
+        // A web page keeps saying its field has focus after the user moved to one outside it, and findFocus() believes it.
+        AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+        AccessibilityNodeInfo field = root == null ? null : focusedFieldIn(root, false);
+        if (field == null) field = ui.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        // For web content this can be the web view itself, which holds the field that has focus.
+        if (field != null && !field.isEditable()) field = focusedFieldIn(field, true);
         if (field == null) throw new IllegalStateException("No text field has focus");
         return field;
     }
 
-    private static AccessibilityNodeInfo focusedFieldIn(AccessibilityNodeInfo node) {
+    private static AccessibilityNodeInfo focusedFieldIn(AccessibilityNodeInfo node, boolean inWebPages) {
+        if (!inWebPages && "android.webkit.WebView".contentEquals(String.valueOf(node.getClassName()))) return null;
         if (node.isEditable() && node.isFocused()) return node;
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
-            AccessibilityNodeInfo found = child == null ? null : focusedFieldIn(child);
+            AccessibilityNodeInfo found = child == null ? null : focusedFieldIn(child, inWebPages);
             if (found != null) return found;
         }
         return null;

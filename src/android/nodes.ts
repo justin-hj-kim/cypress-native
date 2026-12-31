@@ -67,3 +67,29 @@ export function toMobileNode(node: AndroidNode): MobileNode {
     children: (node.children ?? []).map(toMobileNode),
   }
 }
+
+/**
+ * A window's elements, with focus where key presses really go. A web page keeps saying its field has focus after the
+ * user has moved to a field outside the page, and Android's own findFocus() believes it.
+ */
+export function toMobileTree(root: AndroidNode, hasKeyboard: boolean): MobileNode {
+  const tree = toMobileNode(root)
+  const inWeb: MobileNode[] = []
+  let isElsewhere = false
+  const visit = (node: MobileNode, isInWeb: boolean) => {
+    if (node.focused && isInWeb) inWeb.push(node)
+    const isWeb = isInWeb || node.nativeType === WEB_VIEW
+    if (node.focused && !isWeb && !holdsWebView(node)) isElsewhere = true
+    for (const child of node.children) visit(child, isWeb)
+  }
+  visit(tree, false)
+  for (const node of inWeb) {
+    node.focused = !isElsewhere && hasKeyboard
+    node.maybeFocused = !isElsewhere && !hasKeyboard
+  }
+  return tree
+}
+
+const WEB_VIEW = 'android.webkit.WebView'
+const holdsWebView = (node: MobileNode): boolean =>
+  node.children.some((child) => child.nativeType === WEB_VIEW || holdsWebView(child))

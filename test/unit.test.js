@@ -7,7 +7,7 @@ const { encode, decode } = require('../dist/protocol')
 const { startServer } = require('../dist/server')
 const { shellQuote } = require('../dist/android/adb')
 const { AndroidDriver } = require('../dist/android/android-driver')
-const { toMobileNode } = require('../dist/android/nodes')
+const { toMobileNode, toMobileTree } = require('../dist/android/nodes')
 const { permissionCommands } = require('../dist/android/permissions')
 const { matches, describe: describeLocator } = require('../dist/locator')
 const { parseKeys } = require('../dist/support/keys')
@@ -24,7 +24,7 @@ function fakeDriver(screens, extra = {}) {
   const record = (name) => async (...args) => { calls.push([name, ...args]) }
   return {
     calls,
-    connect: record('connect'), tap: record('tap'), doubleTap: record('doubleTap'), typeText: record('typeText'), setText: record('setText'),
+    connect: record('connect'), tap: record('tap'), doubleTap: record('doubleTap'), typeText: record('typeText'), moveCursorToEnd: record('moveCursorToEnd'), setText: record('setText'),
     pressKey: record('pressKey'), swipe: record('swipe'), back: record('back'),
     hideKeyboard: record('hideKeyboard'), rotate: record('rotate'), uninstallApp: record('uninstallApp'),
     reveal: async (id) => { calls.push(['reveal', id]); return false },
@@ -162,7 +162,21 @@ test('taps a field again when the first tap focused something else', async () =>
     { op: 'act', target: target(field), action: { kind: 'type', keys: [{ text: 'hi' }] }, timeout: 3000 })
   assert.equal(response.status, 'ok')
   assert.equal(tapped, 2)
-  assert.deepEqual(driver.calls.filter(([name]) => name === 'typeText'), [['typeText', 'hi']])
+  assert.deepEqual(driver.calls.map(([name]) => name).slice(-2), ['moveCursorToEnd', 'typeText']) // Tapping put it mid-text.
+})
+
+test('copies from a text field that only allows it with focus', async () => {
+  const [field, focused] = [false, true].map((focused) => node({ role: 'textbox', text: 'hi', focused }))
+  const run = async (start, copyText) => {
+    let isTapped = false
+    const driver = fakeDriver([], { tap: async () => { isTapped = true }, copyText: async () => copyText(isTapped),
+      observe: async () => ({ hash: 'x', screen: { width: 1000, height: 2000, scale: 2 }, roots: [isTapped ? focused : start] }) })
+    const { status } = await session(driver).handle({ op: 'act', target: target(start), action: { kind: 'copy' }, timeout: 2000 })
+    return { status, isTapped }
+  }
+  assert.deepEqual(await run(field, (isTapped) => { if (!isTapped) throw new Error('refused') }), { status: 'ok', isTapped: true })
+  assert.deepEqual(await run(field, () => {}), { status: 'ok', isTapped: false })
+  assert.deepEqual(await run(focused, () => { throw new Error('refused') }), { status: 'error', isTapped: false })
 })
 
 test('installs the app once and reports a missing app id', async () => {
@@ -313,6 +327,37 @@ test('the main list is the one a finger would land on', () => {
   assert.equal(main([pager({ ...feed, swipes: ['down'] })]), 'pager') // At its end, the rest of the page moves.
   assert.equal(main([pager(feed), tip], 'pager'), 'feed')
   assert.equal(main([pager(feed), tip], 'tip'), undefined) // A dialog. Swiping behind it could close it.
+})
+
+test('the main list is one that can be seen, not a closed menu behind the page', () => {
+  const list = (id, layer, bounds, swipes) => node({ id, layer, bounds, swipes })
+  const main = (children) => mainSwipeable({ hash: '', screen: { width: 1000, height: 2000, scale: 2 },
+    roots: [node({ id: 'root', bounds: [0, 0, 1000, 2000], children })] }, 'up')?.at(-1).id
+  const menu = list('menu', 1, [0, 0, 600, 2000], ['up'])
+  const title = node({ id: 'title', layer: 2, bounds: [0, 0, 1000, 200], text: 'Search' })
+  const results = list('results', 2, [0, 300, 1000, 1700], [])
+  assert.equal(main([menu, title, results]), undefined) // It shows through a gap of 100 pixels.
+  assert.equal(main([menu, title, { ...results, swipes: ['up'] }]), 'results')
+  assert.equal(main([menu]), 'menu')
+  // A sheet in front of the page, in the same window.
+  const page = list('page', 1, [0, 0, 1000, 2000], ['up'])
+  assert.equal(main([page, list('sheet', 2, [0, 800, 1000, 1200], ['up'])]), 'sheet')
+  assert.equal(main([page, list('small', 2, [0, 1600, 1000, 400], ['up'])]), 'page')
+})
+
+test('a web page does not keep focus while another field has it', () => {
+  const el = (id, className, more, children = []) => ({ id, class: className, package: 'app', bounds: [0, 0, 10, 10], children, ...more })
+  const read = (native, hasKeyboard, screenFocused) => {
+    const web = el('web', 'android.webkit.WebView', {}, [el('editor', 'android.widget.EditText', { editable: true, focused: true })])
+    const title = el('title', 'android.widget.EditText', { editable: true, ...(native && { focused: true }) })
+    const root = toMobileTree(el('root', 'android.view.ViewGroup', screenFocused ? { focused: true } : {}, [title, web]), hasKeyboard)
+    const [{ focused: titleFocused }, { children: [{ focused, maybeFocused }] }] = root.children
+    return { titleFocused, focused, maybeFocused }
+  }
+  assert.deepEqual(read(true, true), { titleFocused: true, focused: false, maybeFocused: false })
+  assert.deepEqual(read(false, true), { titleFocused: false, focused: true, maybeFocused: false })
+  assert.deepEqual(read(false, false), { titleFocused: false, focused: false, maybeFocused: true }) // Tapped, to be sure.
+  assert.deepEqual(read(false, true, true), { titleFocused: false, focused: true, maybeFocused: false }) // It holds the page.
 })
 
 test('knows what is in front, and does not guess when the platform does not say', () => {

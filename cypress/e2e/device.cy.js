@@ -9,6 +9,13 @@ describe('Device commands', () => {
     cy.mobile.getByTestId('email').clear().should('have.value', '').type('ab{backspace}c').should('have.value', 'ac')
   })
 
+  it('adds to a long text at its end, also after typing elsewhere', () => {
+    const address = 'someone.with.quite.a.long.name.and.address@example.co'
+    cy.mobile.getByTestId('email').type(address)
+    cy.mobile.getByTestId('password').type('x')
+    cy.mobile.getByTestId('email').type('m').should('have.value', `${address}m`)
+  })
+
   it('checks and unchecks', () => {
     cy.mobile.getByRole('checkbox').check().should('be.checked')
     cy.mobile.getByRole('checkbox').check().should('be.checked')

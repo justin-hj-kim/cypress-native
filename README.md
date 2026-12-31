@@ -171,7 +171,7 @@ They retry like any Cypress query. Text matches in part, like `cy.contains()`. P
 | `.longPress()` | Presses and holds. `{ durationMs: 800 }` by default |
 | `.swipe(direction)` | Swipes across it, such as a row of cards or a list inside the page |
 | `.swipeUntil(direction, target)` | Swipes it until the target inside it can be tapped, such as `.swipeUntil('left', { text: 'Shoes' })`. Yields the target |
-| `.type()` | Types into it. Supports `{enter}`, `{backspace}`, `{del}` and `{selectAll}` |
+| `.type()` | Types into it, after what it already holds. Supports `{enter}`, `{backspace}`, `{del}` and `{selectAll}` |
 | `.clear()` | Empties a text field |
 | `.check()`, `.uncheck()` | Sets a checkbox or switch |
 | `.copy()` | Copies all of its text to the device's clipboard |
@@ -225,6 +225,7 @@ How each decision is made, why, and where it stops is in [docs/how-it-works.md](
 - One device per Cypress process.
 - Web content inside the app (webviews) is read like native elements: text, labels and roles work, CSS selectors do not.
 - Android's own copy and paste menu can't be tapped, because the system does not expose its buttons (seen on API 37). Use `.copy()` and `.paste()`.
+- In many React Native apps, the first tap on a list while the keyboard is open only closes the keyboard, for people too. Call `cy.mobile.hideKeyboard()` before it.
 - An app can refuse to let its text be copied, and passwords never can be. `.copy()` then fails and says why.
 - The network signal for loading lists was only tried on Android API 37. Where a device doesn't provide it, the end of a list without a spinner gets 3 seconds instead of 1.
 - `hideKeyboard({ key: 'enter' })` finds the Done key on Google's keyboard. With another keyboard it sends a plain Enter, which may not close it.
@@ -239,9 +240,15 @@ Read [docs/how-it-works.md](docs/how-it-works.md) first. It is written for peopl
 npm run test:unit      # no device needed
 npm run cy:run         # demo tests on the emulator
 npm run cy:must-fail   # every test here must fail; proves the checks are real
-npm run cy:wikipedia   # tests against a real app, see below
+npm run cy:wikipedia   # tests against real apps, see below
+npm run cy:joplin
 npm run build:helper   # after changing android-helper/
 npm run build:demo     # after changing demo-app/
 ```
 
-`cypress/real-apps/` runs against the real [Wikipedia app](https://f-droid.org/packages/org.wikipedia/), whose content changes daily. To run it, download the APK from that page and save it as `cypress/real-apps/wikipedia.apk`. The tests install it.
+`cypress/real-apps/` runs against real apps. Download the APK and save it there under the name below. The tests install it.
+
+| App | Save as | Why this one |
+|---|---|---|
+| [Wikipedia](https://f-droid.org/packages/org.wikipedia/) | `wikipedia.apk` | Its content changes daily, and articles are web pages |
+| [Joplin](https://github.com/laurent22/joplin-android/releases), a notes app | `joplin.apk` | Built with React Native, with a web editor. Works offline and without an account |
