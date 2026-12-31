@@ -31,6 +31,8 @@ export interface AndroidOptions extends DeviceChoice {
 export class AndroidDriver implements MobileDriver {
   private adb!: Adb
   private helper!: Helper
+  private readonly reads = new Set<Promise<unknown>>()
+  private closing?: Promise<void>
 
   constructor(private readonly options: AndroidOptions = {}) {}
 
@@ -63,9 +65,12 @@ export class AndroidDriver implements MobileDriver {
   }
 
   async observe({ since, image, idleTimeout }: ObserveOptions = {}): Promise<Snapshot> {
-    const raw = await this.helper.call<HelperSnapshot>('observe', {
+    while (this.closing) await this.closing
+    const read = this.helper.call<HelperSnapshot>('observe', {
       since, idleTimeout, imageShortSide: image ? IMAGE_SHORT_SIDE : 0,
     })
+    this.reads.add(read)
+    const raw = await read.finally(() => this.reads.delete(read))
     const [width, height, density] = raw.screen
     const windows = [...raw.windows].sort((a, b) => a.layer - b.layer)
     return {
@@ -78,13 +83,25 @@ export class AndroidDriver implements MobileDriver {
     }
   }
 
+  /**
+   * Runs something that closes an app, with no screen read in progress. If an app closes while it is being read,
+   * Android waits 5 seconds for its answer, and everything else on the device connection waits too.
+   */
+  private async withoutReading<T>(close: () => Promise<T>): Promise<T> {
+    while (this.closing) await this.closing
+    const closed = Promise.allSettled(this.reads).then(close)
+    this.closing = closed.then(() => {}, () => {}).finally(() => { this.closing = undefined })
+    return closed
+  }
+
   async installApp(path: string): Promise<void> {
     if (!path.toLowerCase().endsWith('.apk')) throw new Error(`Only .apk files can be installed, not ${path}`)
-    await this.adb.run(['install', '-r', '-t', path], INSTALL_TIMEOUT)
+    await this.withoutReading(() => this.adb.run(['install', '-r', '-t', path], INSTALL_TIMEOUT))
   }
 
   async uninstallApp(appId: string): Promise<void> {
-    if (await this.adb.shell(`pm path ${shellQuote(appId)} || true`)) await this.adb.run(['uninstall', appId], INSTALL_TIMEOUT)
+    if (!await this.adb.shell(`pm path ${shellQuote(appId)} || true`)) return
+    await this.withoutReading(() => this.adb.run(['uninstall', appId], INSTALL_TIMEOUT))
   }
 
   async launchApp(appId: string, { clearState, permissions = 'allow' }: LaunchOptions = {}): Promise<void> {
@@ -95,7 +112,7 @@ export class AndroidDriver implements MobileDriver {
     if (!activity.startsWith(`${appId}/`)) {
       throw new Error(`"${appId}" is not installed on the device, or has no launcher screen`)
     }
-    await this.adb.shell(clearState ? `pm clear ${id}` : `am force-stop ${id}`)
+    await this.withoutReading(() => this.adb.shell(clearState ? `pm clear ${id}` : `am force-stop ${id}`))
     const commands = permissionCommands(appId, await this.adb.shell(`dumpsys package ${id}`), permissions, !!clearState)
     if (commands.length) await this.adb.shell(commands.join('; '))
     await this.start(activity)
@@ -142,7 +159,7 @@ export class AndroidDriver implements MobileDriver {
   }
 
   async terminateApp(appId: string): Promise<void> {
-    await this.adb.shell(`am force-stop ${shellQuote(appId)}`)
+    await this.withoutReading(() => this.adb.shell(`am force-stop ${shellQuote(appId)}`))
   }
 
   async openUrl(url: string): Promise<void> {

@@ -5,6 +5,7 @@ const { coverAt, findLane, mainSwipeable, pathTo } = require('../dist/geometry')
 const { encode, decode } = require('../dist/protocol')
 const { startServer } = require('../dist/server')
 const { shellQuote } = require('../dist/android/adb')
+const { AndroidDriver } = require('../dist/android/android-driver')
 const { toMobileNode } = require('../dist/android/nodes')
 const { permissionCommands } = require('../dist/android/permissions')
 const { matches, describe: describeLocator } = require('../dist/locator')
@@ -203,6 +204,25 @@ test('the bridge refuses callers without the token', async () => {
 
 test('device shell arguments cannot run extra commands', () => {
   assert.equal(shellQuote(`a'; rm -rf /`), `'a'\\''; rm -rf /'`)
+})
+
+test('never reads the screen while an app is being closed', async () => {
+  const events = []
+  const step = (name, result) => async () => {
+    events.push(`${name} starts`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    events.push(`${name} ends`)
+    return result
+  }
+  const driver = new AndroidDriver()
+  driver.helper = { call: step('read', { hash: '', windows: [], screen: [100, 200, 160] }) }
+  driver.adb = { shell: step('close', '') }
+  await Promise.all([driver.observe(), driver.terminateApp('app'), driver.observe()])
+  assert.deepEqual(events, ['read starts', 'read ends', 'close starts', 'close ends', 'read starts', 'read ends'])
+
+  driver.adb.shell = async () => { throw new Error('device went away') }
+  await assert.rejects(driver.terminateApp('app'), /device went away/)
+  await driver.observe() // A failed close does not block reading for good.
 })
 
 test('maps Android elements to roles and test ids', () => {
