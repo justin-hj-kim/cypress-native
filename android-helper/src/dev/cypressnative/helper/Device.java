@@ -76,7 +76,7 @@ final class Device {
             case "reveal": return onNode(args, node -> node.performAction(AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId()));
             case "copy": return onNode(args, Device::copy);
             case "paste": return focusedField().performAction(AccessibilityNodeInfo.ACTION_PASTE);
-            case "rotate": return ui.setRotation(args.getInt("rotation"));
+            case "rotate": return rotate(args.getBoolean("landscape"));
             case "back": return ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
             case "home": return ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
             default: throw new IllegalArgumentException("Unknown op " + op);
@@ -179,15 +179,22 @@ final class Device {
         json.put("bounds", new JSONArray().put(r.left).put(r.top).put(r.width()).put(r.height()));
     }
 
+    /** Android counts quarter turns from how the device is built: upright for phones, sideways for many tablets. */
+    private boolean rotate(boolean landscape) throws Exception {
+        int turns = display("rotation");
+        boolean isLandscape = display("logicalWidth") > display("logicalHeight");
+        return ui.setRotation(isLandscape == landscape ? turns : turns ^ 1);
+    }
+
     /** Width, height and density as they are now, so rotating the device is picked up. */
     private JSONArray screen() throws Exception {
+        return new JSONArray().put(display("logicalWidth")).put(display("logicalHeight")).put(display("logicalDensityDpi"));
+    }
+
+    private int display(String field) throws Exception {
         Class<?> type = Class.forName("android.hardware.display.DisplayManagerGlobal");
-        Object display = type.getMethod("getDisplayInfo", int.class).invoke(type.getMethod("getInstance").invoke(null), 0);
-        JSONArray json = new JSONArray();
-        for (String field : new String[] {"logicalWidth", "logicalHeight", "logicalDensityDpi"}) {
-            json.put(display.getClass().getField(field).getInt(display));
-        }
-        return json;
+        Object info = type.getMethod("getDisplayInfo", int.class).invoke(type.getMethod("getInstance").invoke(null), 0);
+        return info.getClass().getField(field).getInt(info);
     }
 
     private String screenshot(int shortSide, int quality) {

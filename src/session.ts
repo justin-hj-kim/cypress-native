@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { HideKey, MobileDriver, MobileNode, ObserveOptions, Orientation, Permissions, Snapshot, SwipeDirection } from './driver/types'
+import type { HideKey, MobileDriver, MobileNode, ObserveOptions, Permissions, Snapshot, SwipeDirection } from './driver/types'
 import {
   center, contains, coverAt, last, mainSwipeable, mayBeCovered, paths, pathTo, uncoveredPoint, visibleBounds, type Path, type Point,
 } from './geometry'
@@ -132,7 +132,10 @@ export class Session {
         }
         void this.swiper.traffic.look(appId)
         const isFirst = this.startsClean(appId, request.isolate)
-        if (isFirst && this.rotated) await this.rotate('portrait')
+        if (isFirst && this.rotated) {
+          await driver.rotate()
+          this.rotated = false
+        }
         const clearState = request.options?.clearState ?? isFirst
         // A relaunch keeps what the user answered, unless the test says what this launch should do.
         const askAgain = clearState || !!request.options?.permissions
@@ -158,7 +161,8 @@ export class Session {
         await this.swiper.swipe(request.direction, request.distance, request.durationMs)
         return this.settled()
       case 'rotate':
-        await this.rotate(request.orientation)
+        await driver.rotate(request.orientation)
+        this.rotated = true
         return this.settled()
       case 'back':
         await driver.back()
@@ -172,11 +176,6 @@ export class Session {
       case 'screenshot':
         return { ...(await this.settled()), path: await this.saveScreenshot(request.name) }
     }
-  }
-
-  private async rotate(orientation: Orientation): Promise<void> {
-    await this.options.driver.rotate(orientation)
-    this.rotated = orientation === 'landscape'
   }
 
   private appId(requested?: string): string {

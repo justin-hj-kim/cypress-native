@@ -83,7 +83,7 @@ test('turns the device back for the next test, and reinstalls an app that a test
   await subject.handle({ op: 'uninstallApp' })
   await subject.handle({ op: 'launchApp', isolate: '2' })
   await subject.handle({ op: 'launchApp', isolate: '3' })
-  assert.deepEqual(driver.calls.filter(([name]) => name === 'rotate').map(([, way]) => way), ['landscape', 'portrait'])
+  assert.deepEqual(driver.calls.filter(([name]) => name === 'rotate').map(([, way]) => way), ['landscape', undefined])
   assert.equal(driver.calls.filter(([name]) => name === 'installApp').length, 2)
 })
 
@@ -436,6 +436,25 @@ function loadingShop({ delay, asks = true }) {
   return driver
 }
 const row50 = { op: 'swipeUntil', direction: 'up', locator: byText('Row 50'), timeout: 20000 }
+
+test('waits for a list that does not fill the screen yet, and so cannot be swiped', async () => {
+  const startedAt = Date.now()
+  const answers = () => Math.floor((Date.now() - startedAt) / 2800) // Each brings 10 rows, and the app asks for more at once.
+  const { driver, state } = shopDriver()
+  const { observe } = driver
+  driver.observe = async () => {
+    state.rows = Math.min(60, 10 * answers())
+    const snapshot = await observe()
+    if (state.rows < 30) snapshot.roots.forEach(function still(n) { delete n.swipes; n.children.forEach(still) })
+    return snapshot
+  }
+  let looks = 0
+  driver.traffic = async () => {
+    const asked = looks++ ? answers() + 1 : 0
+    return { appId: 'com.a', sentBytes: 400 * asked, sentPackets: 3 * asked, receivedBytes: 900 * answers(), receivedPackets: 3 * answers() }
+  }
+  assert.equal((await session(driver).handle({ ...row50, locator: byText('Row 25') })).status, 'ok')
+})
 
 test('waits at the end of a list for as long as the app waits for a server', { concurrency: true }, async (t) => {
   await Promise.all([

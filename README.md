@@ -190,7 +190,7 @@ Actions fail if something covers the element and it can't be moved clear. Pass `
 | `cy.mobile.openUrl(url)` | Opens a link or deep link |
 | `cy.mobile.swipe(direction)` | Swipes the main list or page. `{ distance: 0.7 }` of what shows by default |
 | `cy.mobile.swipeUntil(direction, target)` | Swipes the main list or page until the target can be tapped. Yields the target |
-| `cy.mobile.rotate('landscape')` | Turns the device, and the Cypress app pane with it. Each test starts in portrait |
+| `cy.mobile.rotate('landscape')` | Turns the device to `'landscape'` or `'portrait'`, and the Cypress app pane with it. The next test starts the way the device was at first |
 | `cy.mobile.hideKeyboard()` | Closes the keyboard, if there is one. Presses Back, which reaches only the keyboard. For apps where that doesn't work, pass `{ key: 'enter' }` to tap Done (or Next, or Search) on the keyboard itself, or `{ key: 'escape' }`. Either can also submit a form or leave the screen |
 | `cy.mobile.back()`, `home()` | Presses Back or Home |
 | `cy.mobile.screenshot(name)` | Saves a full-size picture of the device |
@@ -214,6 +214,8 @@ Cypress test  ->  plugin (Node)  ->  adb  ->  helper on the device
 - **The mirror** (`src/support/mirror.ts`) places an invisible page element over each native element in the Cypress app pane. That is why normal Cypress assertions and time travel work.
 - **`MobileDriver`** (`src/driver/types.ts`) is the interface a platform implements. iOS simulators and device clouds would be new drivers, with no change to tests.
 
+How each decision is made, why, and where it stops is in [docs/how-it-works.md](docs/how-it-works.md): which list is swiped, how slow feeds are recognized, and what happens in web content.
+
 ## Known limits
 
 - Only `.apk` files can be installed. Apps split into several files (`.xapk`, `.apks`, `.apkm`) are not supported.
@@ -226,9 +228,12 @@ Cypress test  ->  plugin (Node)  ->  adb  ->  helper on the device
 - An app can refuse to let its text be copied, and passwords never can be. `.copy()` then fails and says why.
 - The network signal for loading lists was only tried on Android API 37. Where a device doesn't provide it, the end of a list without a spinner gets 3 seconds instead of 1.
 - `hideKeyboard({ key: 'enter' })` finds the Done key on Google's keyboard. With another keyboard it sends a plain Enter, which may not close it.
-- Tested on phone emulators only: Android API 37 on an Apple silicon Mac. Tablets are untested.
+- Tested on emulators only: phones and tablets with Android API 37, on an Apple silicon Mac.
+- With two apps side by side on a tablet, only the one opened or touched last is searched.
 
 ## Working on this repo
+
+Read [docs/how-it-works.md](docs/how-it-works.md) first. It is written for people and AI assistants alike.
 
 ```bash
 npm run test:unit      # no device needed

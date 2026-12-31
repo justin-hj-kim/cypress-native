@@ -17,6 +17,7 @@ const LAUNCH_STILL_MS = 250
 const ANIMATION_SETTINGS = ['global window_animation_scale', 'global transition_animation_scale', 'global animator_duration_scale']
 const ROTATION_SETTINGS = ['system accelerometer_rotation', 'system user_rotation']
 const ROTATE_TIMEOUT = 1_500
+const TURN_BACK_TIMEOUT = 700
 /** Below this are Android's own parts, which share a user id. */
 const FIRST_APP_UID = 10_000
 const HIDE_KEY_CODES: Record<HideKey, number> = { back: 4, enter: 66, escape: 111 }
@@ -38,6 +39,8 @@ export class AndroidDriver implements MobileDriver {
   /** The app that takes input, as of the last look. */
   private front?: string
   private readonly uids = new Map<string, string>()
+  /** Puts the device back the way it was turned. */
+  private turnBack = ''
 
   constructor(private readonly options: AndroidOptions = {}) {}
 
@@ -64,8 +67,10 @@ export class AndroidDriver implements MobileDriver {
     const saved = '/data/local/tmp/cypress-native-settings'
     const read = settings.map((name) => `settings get ${name}`).join('; ')
     const values = (await this.adb.shell(`[ -s ${saved} ] || { ${read}; } > ${saved}; cat ${saved}`)).split(/\s+/)
-    const command = [...settings.map((name, i) => (/^[\d.]+$/.test(values[i])
-      ? `settings put ${name} ${values[i]}` : `settings delete ${name}`)), `rm -f ${saved}`].join('; ')
+    const restore = settings.map((name, i) => (/^[\d.]+$/.test(values[i])
+      ? `settings put ${name} ${values[i]}` : `settings delete ${name}`))
+    this.turnBack = restore.slice(ANIMATION_SETTINGS.length).join('; ')
+    const command = [...restore, `rm -f ${saved}`].join('; ')
     await this.helper.call('restoreOnExit', { command })
   }
 
@@ -242,12 +247,18 @@ export class AndroidDriver implements MobileDriver {
   }
 
   /** An app that supports one orientation only stays as it is, like on a real device. */
-  async rotate(orientation: Orientation): Promise<void> {
-    await this.helper.call('rotate', { rotation: orientation === 'landscape' ? 1 : 0 })
-    const deadline = Date.now() + ROTATE_TIMEOUT
-    while (Date.now() < deadline) {
+  async rotate(orientation?: Orientation): Promise<void> {
+    const isLandscape = async () => {
       const { width, height } = (await this.observe()).screen
-      if (width > height === (orientation === 'landscape')) return
+      return width > height
+    }
+    const before = await isLandscape()
+    if (orientation) await this.helper.call('rotate', { landscape: orientation === 'landscape' })
+    else await this.adb.shell(this.turnBack)
+    // Going back, it may have been that way already.
+    const deadline = Date.now() + (orientation ? ROTATE_TIMEOUT : TURN_BACK_TIMEOUT)
+    while (Date.now() < deadline) {
+      if (await isLandscape() === (orientation ? orientation === 'landscape' : !before)) return
       await sleep(50)
     }
   }

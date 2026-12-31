@@ -52,7 +52,7 @@ public class ShopActivity extends Activity {
         column.setPadding(0, dp(64), 0, dp(88));
 
         LinearLayout row = new LinearLayout(this);
-        for (int i = 1; i <= 15; i++) row.addView(button("Filter " + i));
+        for (int i = 1; i <= 40; i++) row.addView(button("Filter " + i));
         HorizontalScrollView filters = new HorizontalScrollView(this);
         filters.setId(R.id.filters);
         filters.addView(row);

@@ -50,7 +50,11 @@ describe('Device commands', () => {
     cy.mobile.getByRole('button', { name: 'Sign in' }).should('be.enabled')
   })
 
+  let startedWide
+  const isWide = (win) => win.innerWidth > win.innerHeight
+
   it('turns the device', () => {
+    cy.window().then((win) => { startedWide = isWide(win) })
     cy.mobile.rotate('landscape')
     cy.mobile.getByTestId('email').type('ada@example.com').should('have.value', 'ada@example.com')
     cy.mobile.hideKeyboard()
@@ -59,6 +63,11 @@ describe('Device commands', () => {
     cy.mobile.screenshot('landscape')
     cy.mobile.rotate('portrait')
     cy.window().then((win) => { expect(win.innerWidth).to.be.lessThan(win.innerHeight) })
+    cy.then(() => { if (!startedWide) cy.mobile.rotate('landscape') })
+  })
+
+  it('starts the next test the way the device was, upright or not', () => {
+    cy.window().then((win) => { expect(isWide(win)).to.equal(startedWide) })
   })
 
   it('tells a long press from a tap', () => {

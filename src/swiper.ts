@@ -146,10 +146,16 @@ export class Swiper {
     }
 
     let view = await look()
-    const listDeadline = Math.min(deadline, Date.now() + LIST_MS)
-    while (!view.list && !findMatch(view.snapshot, matches, untilTouchable) && Date.now() < listDeadline) {
+    // Until there is enough to fill the screen, a list cannot be swiped and looks like none at all.
+    const waitForList = () => this.whileLoading(LIST_MS, loadTimeout && Math.max(loadTimeout, LIST_MS))
+    let mayStillLoad = waitForList()
+    let size = countNodes(view.snapshot)
+    while (!view.list && !findMatch(view.snapshot, matches, untilTouchable) && Date.now() < deadline &&
+      mayStillLoad(view.snapshot.roots.some(showsSpinner))) {
       await sleep(POLL_MS)
-      view = await look()
+      ;[view] = await Promise.all([look(), this.traffic.look()])
+      if (countNodes(view.snapshot) > size) mayStillLoad = waitForList() // It is filling up.
+      size = countNodes(view.snapshot)
     }
     // The list can be further down the page itself.
     for (let i = 0; within && view.list && i < MAX_NUDGES && !this.showsMostOf(view.snapshot, view.list, directions[0]); i++) {
@@ -202,6 +208,20 @@ export class Swiper {
     return !!lane && lane.to - lane.from >= 0.8 * last(list).bounds[isVertical(direction) ? 3 : 2]
   }
 
+  /** Tells whether more may still come: for `quietMs`, and longer if there is a sign of it. */
+  private whileLoading(quietMs: number, loadTimeout?: number): (hasSpinner: boolean) => boolean {
+    const { traffic } = this
+    const startedAt = Date.now()
+    return (hasSpinner) => {
+      const waited = Date.now() - startedAt
+      if (loadTimeout !== undefined) return waited < loadTimeout
+      if (waited < quietMs) return true
+      // Some requests stay open for good, so an old one does not count.
+      const sinceTraffic = Date.now() - traffic.activeAt
+      return waited < LOADING_MS && (hasSpinner || sinceTraffic < (traffic.isWaiting ? LOADING_MS : ANSWERED_MS))
+    }
+  }
+
   /** Waits at the end of a list, for as long as it may still be loading more. */
   private async loadsMore(
     list: Path, direction: SwipeDirection,
@@ -210,31 +230,25 @@ export class Swiper {
     const { traffic } = this
     const node = last(list)
     const couldMove = node.swipes?.includes(direction)
-    const startedAt = Date.now()
-    let hasSpinner = showsSpinner(list)
-    const mayBeLoading = () => {
-      const waited = Date.now() - startedAt
-      if (loadTimeout !== undefined) return waited < loadTimeout
-      if (waited < (traffic.isKnown ? LOAD_MS : LOAD_UNKNOWN_MS)) return true
-      // Some requests stay open for good, so an old one does not count.
-      const quietMs = Date.now() - traffic.activeAt
-      return waited < LOADING_MS && (hasSpinner || quietMs < (traffic.isWaiting ? LOADING_MS : ANSWERED_MS))
-    }
-    while (Date.now() < deadline && mayBeLoading()) {
+    let hasSpinner = showsSpinner(node)
+    const mayBeLoading = this.whileLoading(traffic.isKnown ? LOAD_MS : LOAD_UNKNOWN_MS, loadTimeout)
+    while (Date.now() < deadline && mayBeLoading(hasSpinner)) {
       await sleep(POLL_MS)
       const [snapshot] = await Promise.all([this.observe(), traffic.look()])
       const now = pathTo(snapshot.roots, node.id)
       signal?.throwIfAborted()
       if (!now) return false
-      hasSpinner = showsSpinner(now)
+      hasSpinner = showsSpinner(last(now))
       if ((!couldMove && last(now).swipes?.includes(direction)) || hasMoved(list, now, snapshot)) return true
     }
     return false
   }
 }
 
-function showsSpinner(list: Path): boolean {
-  return [...paths([last(list)])].some((path) => last(path).role === 'progressbar' && last(path).visible)
+const countNodes = ({ roots }: Snapshot) => [...paths(roots)].length
+
+function showsSpinner(node: MobileNode): boolean {
+  return [...paths([node])].some((path) => last(path).role === 'progressbar' && last(path).visible)
 }
 
 function findMatch(snapshot: Snapshot, matches: Search['matches'], mustBeVisible?: boolean): Path | undefined {

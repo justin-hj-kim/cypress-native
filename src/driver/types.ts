@@ -120,7 +120,8 @@ export interface MobileDriver {
    * key on the on-screen keyboard, which can say Done, Next or Search.
    */
   hideKeyboard(key?: HideKey): Promise<void>
-  rotate(orientation: Orientation): Promise<void>
+  /** Without an orientation, back to how the device was before the first test. Not every device starts upright. */
+  rotate(orientation?: Orientation): Promise<void>
   back(): Promise<void>
   home(): Promise<void>
   /** Full-resolution PNG. */
