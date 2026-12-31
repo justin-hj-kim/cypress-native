@@ -6,7 +6,7 @@ Test native mobile apps with Cypress. It drives an Android emulator through adb,
 
 ```js
 beforeEach(() => {
-  cy.mobile.launchApp({ clearState: true })
+  cy.mobile.launchApp()
 })
 
 it('signs in', () => {
@@ -58,6 +58,7 @@ import 'cypress-native/support'
 | `apk` | Installed once per run, before the first launch |
 | `device` | adb serial to use. Required for a physical phone, so one is never picked by accident |
 | `avd` | Emulator to use by name, started if it isn't running. Needed when several are running. Otherwise the running one, or your first one, is used |
+| `permissions` | Answers permission alerts before they appear: `'allow'` (default), `'deny'` or `'ask'`. See below |
 | `animations` | `true` leaves device animations on. By default they are off on emulators during a run and restored afterwards |
 | `driver` | Replaces the Android driver, for example with one for a device cloud |
 
@@ -66,6 +67,28 @@ To run two suites side by side, give each its own emulator with adb's usual `AND
 ```bash
 ANDROID_SERIAL=emulator-5554 npx cypress run --spec cypress/e2e/login.cy.js
 ```
+
+## Clean state and permission alerts
+
+**Every test starts clean.** The first `launchApp()` in each test wipes the app's data and permissions, the way Cypress clears cookies between tests. Later launches in the same test keep the data, so you can test reopening the app. Pass `{ clearState: false }` to keep data between tests, or set Cypress's `testIsolation: false`.
+
+**Permission alerts don't interrupt tests.** By default every permission is allowed before the app starts, so Android never asks. Set one answer for everything, or one per kind:
+
+```js
+cypressNative(on, config, {
+  appId: 'com.example.app',
+  permissions: { notifications: 'deny', location: 'allow' }, // anything left out is asked about
+})
+```
+
+To test the alert itself, use `'ask'` for that launch and tap it like any other button:
+
+```js
+cy.mobile.launchApp({ permissions: 'ask' })
+cy.mobile.getByRole('button', { name: 'Allow', exact: true }).tap()
+```
+
+Kinds: `notifications`, `location`, `camera`, `microphone`, `contacts`, `calendar`, `photos`, `bluetooth`, `motion`. This covers Android's permission alerts only. Pop-ups an app draws itself, such as promotions, are part of the app, so the test has to close them.
 
 ## Commands
 
@@ -102,7 +125,8 @@ Cypress test  ->  plugin (Node)  ->  adb  ->  helper on the device
 ## Known limits
 
 - One device per Cypress process, in portrait. Rotation is not handled.
-- Web content inside the app (webviews) is not readable as a web page.
+- Web content inside the app (webviews) is read like native elements: text, labels and roles work, CSS selectors do not.
+- Apps split into several files (`.xapk`, `.apks`, `.apkm`) can't be installed by the plugin.
 - Commands that make no sense on a device element yet, such as `.trigger()` or `.select()`, fail with a clear message.
 - Android's own copy and paste menu shows on screen, but its buttons can't be found. The system does not expose them (seen on API 37).
 - Only elements on the screen exist. Use `cy.mobile.swipe()` to reach the rest of a list.
@@ -114,8 +138,11 @@ Cypress test  ->  plugin (Node)  ->  adb  ->  helper on the device
 npm run test:unit      # no device needed
 npm run cy:run         # demo tests on the emulator
 npm run cy:must-fail   # every test here must fail; proves the checks are real
+npm run cy:wikipedia   # a real app; install it on the emulator first
 npm run build:helper   # after changing android-helper/
 ```
+
+`cypress/real-apps/` runs against the real [Wikipedia app](https://f-droid.org/packages/org.wikipedia/), whose content changes daily. Its APK is not included.
 
 ## Credits
 

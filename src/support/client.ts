@@ -3,7 +3,7 @@ import type { Snapshot } from '../driver/types'
 import { render } from './mirror'
 
 const POLL_MS = 100
-/** A screen this recent counts as current. Slightly more than one poll, so checks right after an action don't wait. */
+/** How old a screen may be when a check starts. Slightly more than one poll, so checks right after an action don't wait. */
 const FRESH_MS = 250
 
 let connection: Connection | undefined
@@ -82,8 +82,11 @@ export function stopPolling(): void {
   hash = undefined
 }
 
-/** Throws until the mirror has caught up with `now`, so a check never passes on an old screen. */
-export function requireFresh(now: number): void {
-  if (snapshotRequestedAt >= now - FRESH_MS) return
+/**
+ * Throws until the mirror has caught up with the start of the check, so a check never passes on an old screen.
+ * It is not compared with the current time: a screen with thousands of elements takes longer than that to read.
+ */
+export function requireFresh(checkStartedAt: number): void {
+  if (snapshotRequestedAt >= checkStartedAt - FRESH_MS) return
   throw new Error(pollError ? `Could not read the device screen: ${pollError}` : 'Still waiting for the device screen')
 }

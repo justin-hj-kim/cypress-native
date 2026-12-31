@@ -47,9 +47,19 @@ export interface ObserveOptions {
 }
 
 export interface LaunchOptions {
-  /** Wipe the app's data and permissions first. */
+  /** Wipe the app's data and permissions first. By default, the first launch in each test does. */
   clearState?: boolean
+  /** Answers permission alerts before they appear. Replaces the "permissions" plugin option for this launch. */
+  permissions?: Permissions
 }
+
+/** "ask" shows the alert, as on a real user's phone. */
+export type PermissionAnswer = 'allow' | 'deny' | 'ask'
+/** Named the same on every platform. */
+export type PermissionKind = 'notifications' | 'location' | 'camera' | 'microphone' | 'contacts' | 'calendar' |
+  'photos' | 'bluetooth' | 'motion'
+/** One answer for everything, or one per kind. Kinds left out are asked about. */
+export type Permissions = PermissionAnswer | Partial<Record<PermissionKind, PermissionAnswer>>
 
 export type SpecialKey = 'enter' | 'backspace' | 'del' | 'selectAll'
 

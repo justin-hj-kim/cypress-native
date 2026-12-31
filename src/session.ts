@@ -1,11 +1,18 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Bounds, MobileDriver, MobileNode, Snapshot } from './driver/types'
+import type { Bounds, MobileDriver, MobileNode, ObserveOptions, Permissions, Snapshot } from './driver/types'
 import type { ElementAction, Request, Response, SwipeDirection, Target } from './protocol'
 
 const POLL_MS = 40
 const FOCUS_RETRY_MS = 700
+/** How long the keyboard may take to appear after a field takes focus, and to go away. */
+const KEYBOARD_MS = 1_500
+/**
+ * How long an element has to stay put before it is touched. Web content inside an app reports its first position
+ * before it has finished laying out, and corrects it up to 0.3 seconds later without anything moving on screen.
+ */
+const STILL_MS = 400
 /** How long to let the screen settle after an action. Endless animations just use all of it. */
 const SETTLE_MS = 1_000
 
@@ -15,6 +22,7 @@ export interface SessionOptions {
   appId?: string
   /** Installed once, before the first launch. */
   apk?: string
+  permissions?: Permissions
   projectRoot: string
   screenshotsFolder: string
 }
@@ -23,6 +31,9 @@ export interface SessionOptions {
 export class Session {
   private connecting?: Promise<void>
   private installed = false
+  /** Where each element is and since when. Every look at the screen counts, so most taps need no extra wait. */
+  private positions = new Map<string, { bounds: string; since: number }>()
+  private isolated = { test: '', apps: new Set<string>() }
 
   constructor(private readonly options: SessionOptions) {}
 
@@ -55,21 +66,49 @@ export class Session {
     this.connecting = undefined
   }
 
+  private async observe(options?: ObserveOptions): Promise<Snapshot> {
+    const snapshot = await this.options.driver.observe(options)
+    const now = Date.now()
+    const positions: typeof this.positions = new Map()
+    const visit = (node: MobileNode) => {
+      const bounds = node.bounds.join()
+      const known = this.positions.get(node.id)
+      positions.set(node.id, known?.bounds === bounds ? known : { bounds, since: now })
+      node.children.forEach(visit)
+    }
+    snapshot.roots.forEach(visit)
+    this.positions = positions
+    return snapshot
+  }
+
+  /** True for the first launch of an app in each test, like Cypress clearing the page and cookies between tests. */
+  private startsClean(appId: string, test?: string): boolean {
+    if (!test) return false
+    if (this.isolated.test !== test) this.isolated = { test, apps: new Set() }
+    if (this.isolated.apps.has(appId)) return false
+    this.isolated.apps.add(appId)
+    return true
+  }
+
   private async dispatch(request: Request, signal?: AbortSignal): Promise<Response> {
     const { driver } = this.options
     switch (request.op) {
       case 'observe':
-        return { status: 'ok', snapshot: await driver.observe({ ...request, image: true }) }
+        return { status: 'ok', snapshot: await this.observe({ ...request, image: true }) }
       case 'act':
         return this.act(request.target, request.action, request.timeout, signal)
-      case 'launchApp':
+      case 'launchApp': {
+        const appId = this.appId(request.appId)
         if (this.options.apk && !this.installed) {
           if (this.options.appId) await driver.terminateApp(this.options.appId)
           await driver.installApp(resolve(this.options.projectRoot, this.options.apk))
           this.installed = true
         }
-        await driver.launchApp(this.appId(request.appId), request.options)
-        return this.settled()
+        const isFirst = this.startsClean(appId, request.isolate)
+        const clearState = request.options?.clearState ?? isFirst
+        await driver.launchApp(appId, { permissions: this.options.permissions, ...request.options, clearState })
+        return { ...(await this.settled()), cleared: clearState }
+      }
       case 'installApp':
         await driver.installApp(resolve(this.options.projectRoot, request.path))
         return this.settled()
@@ -92,7 +131,7 @@ export class Session {
         await driver.home()
         return this.settled()
       case 'hideKeyboard':
-        if ((await driver.observe()).keyboard) await driver.back()
+        await this.hideKeyboard()
         return this.settled()
       case 'screenshot':
         return { ...(await this.settled()), path: await this.saveScreenshot(request.name) }
@@ -106,7 +145,7 @@ export class Session {
   }
 
   private async settled(): Promise<Response & { status: 'ok' }> {
-    return { status: 'ok', snapshot: await this.options.driver.observe({ image: true, idleTimeout: SETTLE_MS }) }
+    return { status: 'ok', snapshot: await this.observe({ image: true, idleTimeout: SETTLE_MS }) }
   }
 
   private async act(
@@ -136,22 +175,19 @@ export class Session {
   /** Waits until the element is visible, enabled, still, and not under the keyboard. */
   private async waitUntilReady(target: Target, deadline: number, signal?: AbortSignal):
   Promise<{ point: [number, number]; node: MobileNode } | (Response & { status: 'gone' | 'error' })> {
-    let previous: string | undefined
     let problem = ''
     for (;;) {
-      const snapshot = await this.options.driver.observe()
+      const snapshot = await this.observe()
       signal?.throwIfAborted()
       const node = findById(snapshot.roots, target.id)
       if (!node || !isSame(node, target)) return { status: 'gone', snapshot }
       const point = visibleCenter(node.bounds, snapshot)
-      const bounds = node.bounds.join()
       if (!node.visible || !point) problem = 'it is not visible on the screen'
       else if (!node.enabled) problem = 'it is disabled'
       else if (snapshot.keyboard && contains(snapshot.keyboard, point)) {
         problem = 'the on-screen keyboard covers it. Call cy.mobile.hideKeyboard() first'
-      } else if (bounds !== previous) problem = 'it is still moving'
+      } else if (Date.now() - this.positions.get(node.id)!.since < STILL_MS) problem = 'it is still moving'
       else return { point, node }
-      previous = bounds
       if (Date.now() >= deadline) return { status: 'error', message: problem }
       await sleep(POLL_MS)
     }
@@ -163,7 +199,7 @@ export class Session {
       await this.options.driver.tap(...point)
       const retryAt = Date.now() + FOCUS_RETRY_MS
       while (Date.now() < retryAt) {
-        if (findById((await this.options.driver.observe()).roots, target.id)?.focused) return
+        if (findById((await this.observe()).roots, target.id)?.focused) return
         await sleep(POLL_MS)
       }
       const ready = await this.waitUntilReady(target, deadline)
@@ -172,6 +208,22 @@ export class Session {
       }
       point = ready.point
     }
+  }
+
+  private async hideKeyboard(): Promise<void> {
+    const showing = async (wanted: boolean): Promise<boolean> => {
+      const deadline = Date.now() + KEYBOARD_MS
+      for (;;) {
+        const { keyboard, roots } = await this.observe()
+        if (!!keyboard === wanted) return true
+        // Without a focused field no keyboard is on its way. Pressing back would leave the screen.
+        if ((wanted && !hasFocusedField(roots)) || Date.now() >= deadline) return false
+        await sleep(POLL_MS)
+      }
+    }
+    if (!(await showing(true))) return
+    await this.options.driver.back()
+    await showing(false)
   }
 
   private async saveScreenshot(name: string): Promise<string> {
@@ -190,6 +242,10 @@ function findById(nodes: MobileNode[], id: string): MobileNode | undefined {
     if (found) return found
   }
   return undefined
+}
+
+function hasFocusedField(nodes: MobileNode[]): boolean {
+  return nodes.some((node) => (node.focused && node.role === 'textbox') || hasFocusedField(node.children))
 }
 
 /** Lists reuse the same native view for different rows, so a matching id alone is not enough. */

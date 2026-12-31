@@ -53,6 +53,9 @@ const DEVICE_REQUEST_TIMEOUT = 60_000
 const LAUNCH_TIMEOUT = 330_000
 const ANSWER_MARGIN = 10_000
 
+/** Changes with every test, retry and rerun. */
+let currentTest = 'first'
+
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // ---- Finding elements ----
@@ -72,8 +75,9 @@ Cypress.Commands.addQuery('mobileFind', function (locator: unknown, options: Tim
   const log = Cypress.log({ name: methodName(wanted), message: describeArguments(wanted), type: 'parent' })
   if (options.timeout !== undefined) this.set('timeout', options.timeout)
   startPolling()
+  const startedAt = performance.now()
   return () => {
-    requireFresh(performance.now())
+    requireFresh(startedAt)
     const $found = find(wanted)
     log?.set({
       $el: $found,
@@ -216,6 +220,7 @@ Cypress.Commands.add('mobileRequest', (name: string, message: string, request: u
     const response = await send(request as Request)
     if (response.status === 'error') throw failure(`cy.mobile.${name}() failed: ${response.message}`, log, stack)
     startPolling()
+    if (response.status === 'ok' && response.cleared) log.set('message', [message, 'with clean data'].filter(Boolean).join(', '))
     if (response.status === 'ok' && response.path) log.set('consoleProps', () => ({ Saved: response.path }))
   }).then(() => {
     const size = layoutSize()
@@ -232,8 +237,8 @@ const mobile: MobileCommands = {
   launchApp(first?: string | LaunchOptions, second?: LaunchOptions) {
     const appId = typeof first === 'string' ? first : undefined
     const options = typeof first === 'object' ? first : second
-    const message = [appId, options?.clearState && 'clearing its data first'].filter(Boolean).join(', ')
-    return request('launchApp', message, { op: 'launchApp', appId, options })
+    const isolate = Cypress.config('testIsolation') ? currentTest : undefined
+    return request('launchApp', appId ?? '', { op: 'launchApp', appId, options, isolate })
   },
   installApp: (path) => request('installApp', path, { op: 'installApp', path }),
   terminateApp: (appId) => request('terminateApp', appId ?? '', { op: 'terminateApp', appId }),
@@ -252,4 +257,5 @@ const mobile: MobileCommands = {
 }
 
 Object.defineProperty(cy, 'mobile', { configurable: true, value: mobile })
+Cypress.on('test:before:run', () => { currentTest = `${Date.now()}-${Math.random()}` })
 Cypress.on('test:after:run', stopPolling)

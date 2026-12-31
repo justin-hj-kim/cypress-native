@@ -16,7 +16,8 @@ export type SwipeDirection = 'up' | 'down' | 'left' | 'right'
 export type Request =
   | { op: 'observe'; since?: string; idleTimeout?: number }
   | { op: 'act'; target: Target; action: ElementAction; timeout: number }
-  | { op: 'launchApp'; appId?: string; options?: LaunchOptions }
+  /** `isolate` identifies the running test. Its first launch of an app starts clean. */
+  | { op: 'launchApp'; appId?: string; options?: LaunchOptions; isolate?: string }
   | { op: 'installApp'; path: string }
   | { op: 'terminateApp'; appId?: string }
   | { op: 'openUrl'; url: string }
@@ -27,7 +28,7 @@ export type Request =
   | { op: 'screenshot'; name: string }
 
 export type Response =
-  | { status: 'ok'; snapshot: Snapshot; point?: [number, number]; path?: string }
+  | { status: 'ok'; snapshot: Snapshot; point?: [number, number]; path?: string; cleared?: boolean }
   /** The element is no longer what the spec saw. Find it again and retry. */
   | { status: 'gone'; snapshot: Snapshot }
   | { status: 'error'; message: string }

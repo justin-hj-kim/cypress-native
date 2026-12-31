@@ -33,6 +33,7 @@ final class Device {
     private static final int SWIPE_STEP_MS = 8;
 
     private final UiAutomation ui;
+    private final Method sourceId = AccessibilityNodeInfo.class.getMethod("getSourceNodeId");
 
     Device() throws Exception {
         HandlerThread thread = new HandlerThread("cypress-native-ui");
@@ -108,7 +109,7 @@ final class Device {
 
     private JSONObject serialize(AccessibilityNodeInfo node) throws JSONException {
         JSONObject json = new JSONObject();
-        json.put("id", node.getWindowId() + "-" + Integer.toHexString(node.hashCode()));
+        json.put("id", node.getWindowId() + "-" + sourceId(node));
         json.put("class", String.valueOf(node.getClassName()));
         json.put("package", String.valueOf(node.getPackageName()));
         if (node.getViewIdResourceName() != null) json.put("resourceId", node.getViewIdResourceName());
@@ -137,6 +138,15 @@ final class Device {
             json.put("children", children);
         }
         return json;
+    }
+
+    /** Android's own id for the element. hashCode() is made from it, but repeats on screens with many elements. */
+    private String sourceId(AccessibilityNodeInfo node) {
+        try {
+            return Long.toHexString((Long) sourceId.invoke(node));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Could not read an element's id", e);
+        }
     }
 
     private static void putFlag(JSONObject json, String name, boolean value) throws JSONException {

@@ -6,6 +6,7 @@ import { Adb, findSdk, shellQuote } from './adb'
 import { resolveDevice, type DeviceChoice } from './emulator'
 import { Helper } from './helper'
 import { toMobileNode, type AndroidNode } from './nodes'
+import { permissionCommands } from './permissions'
 
 const IMAGE_WIDTH = 540
 const INSTALL_TIMEOUT = 120_000
@@ -80,10 +81,10 @@ export class AndroidDriver implements MobileDriver {
   }
 
   async installApp(path: string): Promise<void> {
-    await this.adb.run(['install', '-r', '-t', '-g', path], INSTALL_TIMEOUT)
+    await this.adb.run(['install', '-r', '-t', path], INSTALL_TIMEOUT)
   }
 
-  async launchApp(appId: string, { clearState }: LaunchOptions = {}): Promise<void> {
+  async launchApp(appId: string, { clearState, permissions = 'allow' }: LaunchOptions = {}): Promise<void> {
     const id = shellQuote(appId)
     const resolved = await this.adb.shell(
       `cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${id}`)
@@ -92,6 +93,8 @@ export class AndroidDriver implements MobileDriver {
       throw new Error(`"${appId}" is not installed on the device, or has no launcher screen`)
     }
     await this.adb.shell(clearState ? `pm clear ${id}` : `am force-stop ${id}`)
+    const commands = permissionCommands(appId, await this.adb.shell(`dumpsys package ${id}`), permissions, !!clearState)
+    if (commands.length) await this.adb.shell(commands.join('; '))
     await this.start(activity)
     await this.waitUntilLaunched(appId, activity)
   }

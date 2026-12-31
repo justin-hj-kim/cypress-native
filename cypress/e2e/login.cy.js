@@ -1,6 +1,6 @@
 describe('Demo app login', () => {
   beforeEach(() => {
-    cy.mobile.launchApp({ clearState: true })
+    cy.mobile.launchApp()
   })
 
   it('signs in with a valid password', () => {

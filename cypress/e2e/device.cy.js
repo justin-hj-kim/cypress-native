@@ -1,6 +1,6 @@
 describe('Device commands', () => {
   beforeEach(() => {
-    cy.mobile.launchApp({ clearState: true })
+    cy.mobile.launchApp()
   })
 
   it('types accents and emoji, and replaces text', () => {

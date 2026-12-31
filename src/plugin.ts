@@ -1,5 +1,5 @@
 import { AndroidDriver } from './android/android-driver'
-import type { MobileDriver } from './driver/types'
+import type { MobileDriver, Permissions } from './driver/types'
 import { CONNECT_TASK, type Connection } from './protocol'
 import { startServer } from './server'
 import { Session } from './session'
@@ -17,6 +17,11 @@ export interface CypressNativeOptions {
   avd?: string
   /** Leave device animations on. By default they are off on emulators during a run, and restored after it. */
   animations?: boolean
+  /**
+   * Answers permission alerts before they appear: "allow" (the default), "deny" or "ask", for all of them or per
+   * kind, e.g. { notifications: 'deny', location: 'allow' }.
+   */
+  permissions?: Permissions
   /** Replaces the built-in Android driver, e.g. with one for a device cloud. */
   driver?: MobileDriver
 }
@@ -29,6 +34,7 @@ export function cypressNative(
     driver: options.driver ?? new AndroidDriver(options),
     appId: options.appId,
     apk: options.apk,
+    permissions: options.permissions,
     projectRoot: config.projectRoot,
     screenshotsFolder: config.screenshotsFolder || 'cypress/screenshots',
   })

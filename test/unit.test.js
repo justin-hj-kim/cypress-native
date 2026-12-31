@@ -4,6 +4,7 @@ const { Session, swipePath } = require('../dist/session')
 const { startServer } = require('../dist/server')
 const { shellQuote } = require('../dist/android/adb')
 const { toMobileNode } = require('../dist/android/nodes')
+const { permissionCommands } = require('../dist/android/permissions')
 const { matches, describe: describeLocator } = require('../dist/support/locator')
 const { parseKeys } = require('../dist/support/keys')
 
@@ -33,7 +34,7 @@ function fakeDriver(screens, extra = {}) {
 const session = (driver, options = {}) =>
   new Session({ driver, projectRoot: '/project', screenshotsFolder: '/tmp/cypress-native-unit', ...options })
 const target = (n) => ({ id: n.id, testId: n.testId, text: n.text, label: n.label, editable: n.role === 'textbox' })
-const tap = (n, timeout = 300) => ({ op: 'act', target: target(n), action: { kind: 'tap' }, timeout })
+const tap = (n, timeout = 1500) => ({ op: 'act', target: target(n), action: { kind: 'tap' }, timeout })
 const taps = (driver) => driver.calls.filter(([name]) => name === 'tap')
 
 test('taps the middle of an element once it stops moving', async () => {
@@ -41,6 +42,60 @@ test('taps the middle of an element once it stops moving', async () => {
   const driver = fakeDriver([{ roots: [moving] }, { roots: [node()] }, { roots: [node()] }])
   assert.equal((await session(driver).handle(tap(node()))).status, 'ok')
   assert.deepEqual(taps(driver), [['tap', 200, 150]])
+})
+
+test('does not trust a first position that is corrected a moment later', async () => {
+  // Measured in a real app: web content reported a calendar day one row too low for its first 0.3 seconds.
+  const start = Date.now()
+  const driver = fakeDriver([], { observe: async () => ({
+    hash: 'x', screen: { width: 1000, height: 2000, scale: 2 },
+    roots: [node({ bounds: [100, Date.now() - start < 300 ? 600 : 500, 100, 100] })],
+  }) })
+  assert.equal((await session(driver).handle(tap(node()))).status, 'ok')
+  assert.deepEqual(taps(driver), [['tap', 150, 550]])
+})
+
+test('starts an app clean once per test, unless told otherwise', async () => {
+  const driver = fakeDriver([{ roots: [] }])
+  const subject = session(driver, { appId: 'com.a', permissions: 'deny' })
+  const launch = (isolate, options, appId) => subject.handle({ op: 'launchApp', isolate, options, appId })
+  await launch('test 1'); await launch('test 1'); await launch('test 1', undefined, 'com.b')
+  await launch('test 2'); await launch('test 3', { clearState: false }); await launch(undefined)
+  await launch('test 4', { permissions: 'ask' })
+  const launches = driver.calls.filter(([name]) => name === 'launchApp')
+  assert.deepEqual(launches.map(([, , options]) => options.clearState), [true, false, true, true, false, false, true])
+  assert.deepEqual(launches.map(([, , options]) => options.permissions), [...Array(6).fill('deny'), 'ask'])
+})
+
+test('answers permission alerts, touching only what has to change', () => {
+  const dump = `    User 0:
+      runtime permissions:
+        android.permission.POST_NOTIFICATIONS: granted=false, flags=[ USER_SET|USER_FIXED|USER_SENSITIVE_WHEN_DENIED]
+        android.permission.CAMERA: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED]
+        android.permission.ACCESS_LOCAL_NETWORK: granted=true, flags=[ REVOKE_WHEN_REQUESTED]
+      enabledComponents:
+        something: granted=false, flags=[ ]
+`
+  const commands = (permissions, fresh = true) => permissionCommands('com.a', dump, permissions, fresh)
+    .map((c) => c.replace(/'com.a' 'android.permission.(\w+)'/, '$1'))
+  assert.deepEqual(commands('allow'), ['pm clear-permission-flags POST_NOTIFICATIONS user-fixed', 'pm grant POST_NOTIFICATIONS'])
+  assert.deepEqual(commands('deny'), ['pm revoke CAMERA', 'pm set-permission-flags CAMERA user-set user-fixed'])
+  assert.deepEqual(commands('ask'), ['pm clear-permission-flags POST_NOTIFICATIONS user-set user-fixed', 'pm revoke CAMERA'])
+  assert.deepEqual(commands('ask', false), [])
+  assert.deepEqual(commands({ notifications: 'deny', camera: 'allow' }), [])
+})
+
+test('hideKeyboard waits for a keyboard that is on its way, and never leaves the screen by mistake', async () => {
+  const focused = [node({ role: 'textbox', focused: true })]
+  const keyboard = [0, 1200, 1000, 800]
+  const hide = async (screens) => {
+    const driver = fakeDriver(screens)
+    assert.equal((await session(driver).handle({ op: 'hideKeyboard' })).status, 'ok')
+    return driver.calls.filter(([name]) => name === 'back').length
+  }
+  assert.equal(await hide([{ roots: focused }, { roots: focused }, { roots: focused, keyboard }, { roots: focused }]), 1)
+  assert.equal(await hide([{ roots: [node()] }]), 0)
+  assert.equal(await hide([{ roots: focused }]), 0)
 })
 
 test('waits for a disabled element, then taps', async () => {
