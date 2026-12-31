@@ -225,7 +225,7 @@ How each decision is made, why, and where it stops is in [docs/how-it-works.md](
 - One device per Cypress process.
 - Web content inside the app (webviews) is read like native elements: text, labels and roles work, CSS selectors do not.
 - Android's own copy and paste menu can't be tapped, because the system does not expose its buttons (seen on API 37). Use `.copy()` and `.paste()`.
-- In many React Native apps, the first tap on a list while the keyboard is open only closes the keyboard, for people too. Call `cy.mobile.hideKeyboard()` before it.
+- In many React Native apps, the first tap on a list while the keyboard is open only closes the keyboard, for people too. Call `cy.mobile.hideKeyboard()` before it. When a tap seems to have done nothing else, the Cypress log says so next to it.
 - An app can refuse to let its text be copied, and passwords never can be. `.copy()` then fails and says why.
 - The network signal for loading lists was only tried on Android API 37. Where a device doesn't provide it, the end of a list without a spinner gets 3 seconds instead of 1.
 - `hideKeyboard({ key: 'enter' })` finds the Done key on Google's keyboard. With another keyboard it sends a plain Enter, which may not close it.

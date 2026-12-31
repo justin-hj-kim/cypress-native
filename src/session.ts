@@ -3,7 +3,7 @@ import { dirname, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { HideKey, MobileDriver, MobileNode, ObserveOptions, Permissions, Snapshot, SwipeDirection } from './driver/types'
 import {
-  center, contains, coverAt, last, mainSwipeable, mayBeCovered, paths, pathTo, uncoveredPoint, visibleBounds, type Path, type Point,
+  center, contains, coverAt, didNothing, last, mainSwipeable, mayBeCovered, paths, pathTo, uncoveredPoint, visibleBounds, type Path, type Point,
 } from './geometry'
 import { describe, matches, type Locator } from './locator'
 import type { Request, Response, Target } from './protocol'
@@ -13,6 +13,10 @@ const POLL_MS = 40
 const FOCUS_RETRY_MS = 700
 /** How long the keyboard may take to appear after a field takes focus, and to go away. */
 const KEYBOARD_MS = 1_500
+/** How long it may take to go away after a touch that closes it. Measured: up to 0.05 seconds. */
+const CLOSING_MS = 300
+/** How long an app may take to show what else a touch did, once the keyboard is gone. */
+const REACT_MS = 300
 /**
  * How long an element has to stay put before it is touched. Web content inside an app reports its first position
  * before it has finished laying out, and corrects it up to 0.3 seconds later without anything moving on screen.
@@ -198,7 +202,7 @@ export class Session {
     const deadline = Date.now() + request.timeout
     const ready = await this.waitUntilReady(request, deadline, signal)
     if ('status' in ready) return ready
-    const { point, node } = ready
+    const { point, node, snapshot: before } = ready
 
     if (action.kind === 'tap') await driver.tap(...point)
     if (action.kind === 'doubleTap') await driver.doubleTap(...point)
@@ -227,13 +231,33 @@ export class Session {
         }
       }
     }
-    return { ...(await this.settled()), point }
+    const response = await this.settled()
+    const isTouch = action.kind === 'tap' || action.kind === 'doubleTap' || action.kind === 'longPress'
+    if (!isTouch || !before.keyboard) return { ...response, point }
+    return { ...(await this.explainTouch(before, response)), point }
+  }
+
+  /**
+   * Tells when a touch only closed the keyboard. Lists in React Native apps use the first tap for that alone, and the
+   * test then fails later, on something that never opened. Costs no time if the touch did anything that can be seen.
+   */
+  private async explainTouch(before: Snapshot, response: Response & { status: 'ok' }): Promise<Response & { status: 'ok' }> {
+    const deadline = Date.now() + CLOSING_MS
+    let { snapshot } = response
+    while (snapshot.keyboard && didNothing(before, snapshot) && Date.now() < deadline) {
+      await sleep(POLL_MS)
+      snapshot = await this.observe()
+    }
+    if (snapshot === response.snapshot && !didNothing(before, snapshot)) return response
+    if (!snapshot.keyboard && didNothing(before, snapshot)) await sleep(REACT_MS) // The app may only be slow to react.
+    const settled = await this.settled()
+    return { ...settled, closedKeyboard: !settled.snapshot.keyboard && didNothing(before, settled.snapshot) }
   }
 
   /** Waits until the element is enabled, still and touchable, and swipes it into view if it is not. */
   private async waitUntilReady(
     { target, action, force, autoSwipe }: Request & { op: 'act' }, deadline: number, signal?: AbortSignal,
-  ): Promise<{ point: Point; node: MobileNode } | (Response & { status: 'gone' | 'error' })> {
+  ): Promise<{ point: Point; node: MobileNode; snapshot: Snapshot } | (Response & { status: 'gone' | 'error' })> {
     const canSwipe = this.searchMs > 0 && autoSwipe !== false
     const tried = {}
     let isCentered = false
@@ -247,7 +271,7 @@ export class Session {
       const { point, problem } = this.touchPoint(snapshot, path, force || action.kind === 'swipe')
       const isLate = Date.now() >= deadline
       if (!problem && node.enabled && isStill) {
-        if (force || action.kind === 'swipe' || !mayBeCovered(snapshot, path, point)) return { point, node }
+        if (force || action.kind === 'swipe' || !mayBeCovered(snapshot, path, point)) return { point, node, snapshot }
         // Fixed bars are at the edges, so the middle of the page is where nothing covers it.
         if (!isCentered && canSwipe && !isLate) {
           isCentered = true
@@ -256,7 +280,7 @@ export class Session {
             continue
           }
         }
-        return { point: uncoveredPoint(snapshot, path, true) ?? point, node }
+        return { point: uncoveredPoint(snapshot, path, true) ?? point, node, snapshot }
       }
       if (problem && isStill && canSwipe && !isLate) {
         if (await this.swiper.bringCloser(snapshot, path, tried)) {
@@ -264,7 +288,7 @@ export class Session {
           continue
         }
         const elsewhere = uncoveredPoint(snapshot, path)
-        if (elsewhere && node.enabled) return { point: elsewhere, node }
+        if (elsewhere && node.enabled) return { point: elsewhere, node, snapshot }
       }
       if (isLate) {
         return { status: 'error', message: problem ?? (node.enabled ? 'it is still moving' : 'it is disabled') }

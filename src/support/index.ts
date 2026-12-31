@@ -86,6 +86,7 @@ const DEVICE_REQUEST_TIMEOUT = 60_000
 /** Enough for an emulator to start and an app to install. */
 const LAUNCH_TIMEOUT = 330_000
 const SWIPE_DISTANCE = 0.7
+const CLOSED_KEYBOARD = '(may have only closed the keyboard. If so, call cy.mobile.hideKeyboard() before it)'
 const ANSWER_MARGIN = 10_000
 /** Allowed per key, on top of that. A device types about 30 a second. */
 const KEY_MS = 150
@@ -256,6 +257,7 @@ function act(
         op: 'act', target: targetOf(nodeOf(element)!), action, timeout: remaining, autoSwipe: options.autoSwipe, force: options.force,
       })
       if (response.status === 'ok') {
+        if (response.closedKeyboard) log.set('message', [message, CLOSED_KEYBOARD].filter(Boolean).join(' '))
         log.snapshot('after').end()
         return Cypress.$(element) as unknown as JQuery<HTMLElement>
       }

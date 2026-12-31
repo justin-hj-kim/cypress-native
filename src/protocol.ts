@@ -39,7 +39,11 @@ export type Request =
   | { op: 'screenshot'; name: string }
 
 export type Response =
-  | { status: 'ok'; snapshot: Snapshot; point?: [number, number]; path?: string; cleared?: boolean; next?: 'swipe'; swipes?: number }
+  | {
+    status: 'ok'; snapshot: Snapshot; point?: [number, number]; path?: string; cleared?: boolean; next?: 'swipe'; swipes?: number
+    /** The touch closed the keyboard, and nothing else seems to have come of it. */
+    closedKeyboard?: boolean
+  }
   /** The element is no longer what the spec saw. Find it again and retry. */
   | { status: 'gone'; snapshot: Snapshot }
   | { status: 'error'; message: string }

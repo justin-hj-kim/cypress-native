@@ -169,7 +169,10 @@ Swipes start where nothing overlaps, so they don't begin on a bar that would not
 - **Permission alerts** are answered before the app starts, by granting or refusing through adb. A relaunch in the same test keeps what the user answered, unless that launch says what to do.
 - **Closing an app while its screen is being read** makes Android wait 5 seconds for an answer. `AndroidDriver.withoutReading` prevents it. Anything new that closes an app has to go through it.
 - **`launchApp()` stops the app at once**, like Force stop in Android's settings. What the app hasn't written to the device yet is lost, even if its screen already says saved. Joplin needed a moment after saving a setting.
-- **With the keyboard open, the first tap on a list may only close the keyboard.** React Native lists do that unless the app turns it off, and a person has to tap twice too. The plugin doesn't tap again by itself, because it can't tell that from a tap that worked. Call `cy.mobile.hideKeyboard()` first.
+- **With the keyboard open, the first tap on a list may only close the keyboard.** React Native lists do that unless the app turns it off, and a person has to tap twice too. Call `cy.mobile.hideKeyboard()` first.
+  - The plugin doesn't close the keyboard before a tap or tap twice by itself. Android doesn't tell which lists do this. Closing it can move a button or set off a field's validation, and having to tap twice can be a real flaw in the app.
+  - Instead, after its one tap, it only looks at the screen again, and adds a note to the tap in the Cypress log (`Session.explainTouch`): the keyboard closed, everything on the screen is still there, and anything new is where the keyboard was. It looks again after 0.3 seconds (`REACT_MS`), so an app that is a little slow isn't blamed. An app that closes the keyboard itself and shows nothing for longer still gets the note, so it says "may". If the app changes anything else as the keyboard closes, there is no note.
+  - Nothing depends on these times. On a slow device the note can be missing or mistaken, but the test does the same either way. **Never turn it into a second tap:** a slow app may still be handling the first.
 - **`uninstallApp()`, `terminateApp()` and `launchApp()`** use the `appId` option when they get no app id, never whichever app is on the screen.
 
 ## What has been tested

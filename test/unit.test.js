@@ -179,6 +179,36 @@ test('copies from a text field that only allows it with focus', async () => {
   assert.deepEqual(await run(focused, () => { throw new Error('refused') }), { status: 'error', isTapped: false })
 })
 
+test('says when a tap only closed the keyboard, and never taps again', async () => {
+  const keyboard = [0, 1200, 1000, 800]
+  const row = (text, y, more) => node({ id: text, text, bounds: [0, y, 1000, 100], ...more })
+  const rows = [row('Tips', 300), row('Import', 400)]
+  const run = async (...after) => {
+    let tappedAt = 0
+    let tapped = 0
+    const driver = fakeDriver([], { tap: async () => { tappedAt = Date.now(); tapped++ }, observe: async () => {
+      const [, screen] = tappedAt ? after.findLast(([ms]) => Date.now() - tappedAt >= ms) : [0, { roots: rows, keyboard }]
+      return { hash: 'x', screen: { width: 1000, height: 2000, scale: 2 }, ...screen }
+    } })
+    const response = await session(driver).handle(tap(rows[0]))
+    assert.equal(response.status, 'ok')
+    await new Promise((done) => setTimeout(done, 200))
+    assert.equal(tapped, 1) // It only looks again. A second tap could undo or repeat what a slow app is still doing.
+    return !!response.closedKeyboard
+  }
+  const same = { roots: rows, keyboard }
+  assert.equal(await run([0, same], [100, { roots: rows }]), true)
+  assert.equal(await run([0, { roots: [...rows, row('Privacy', 1500)] }]), true) // It was behind the keyboard.
+  assert.equal(await run([0, { roots: [row('Tips', 100), row('Read me', 500)] }]), false) // Opened something.
+  assert.equal(await run([0, { roots: rows }], [200, { roots: [row('Welcome', 100)] }]), false) // The same, but slowly.
+  assert.equal(await run([0, { roots: [...rows, row('Menu', 600)] }]), false)
+  assert.equal(await run([0, { roots: [{ ...rows[0], checked: true }, rows[1]] }]), false)
+  assert.equal(await run([0, same]), false) // The keyboard stays.
+  // On a slower device or app, the note can be missing or mistaken. It is only text, and nothing is done about it.
+  assert.equal(await run([0, same], [900, { roots: rows }]), false)
+  assert.equal(await run([0, { roots: rows }], [900, { roots: [row('Welcome', 100)] }]), true)
+})
+
 test('installs the app once and reports a missing app id', async () => {
   const driver = fakeDriver([{ roots: [node()] }])
   const subject = session(driver, { appId: 'com.example', apk: 'app.apk' })

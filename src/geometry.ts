@@ -240,3 +240,22 @@ export function mainSwipeable(snapshot: Snapshot, direction: SwipeDirection): Pa
   }
   return best?.path
 }
+
+/**
+ * True if nothing came of a touch, other than perhaps the keyboard closing. Everything that was there has to be there
+ * still, and anything new has to be where the keyboard was.
+ */
+export function didNothing(before: Snapshot, after: Snapshot): boolean {
+  const { keyboard } = before
+  if (before.focusedRoot !== after.focusedRoot) return false
+  const content = ({ roots }: Snapshot) => [...paths(roots)].map(last).filter((node) => node.text || node.label || node.role)
+  const keyOf = ({ role, testId, text, label, checked, enabled }: MobileNode) =>
+    JSON.stringify([role, testId, text, label, checked, enabled])
+  const added = content(after)
+  for (const node of content(before)) {
+    const index = added.findIndex((other) => keyOf(other) === keyOf(node))
+    if (index >= 0) added.splice(index, 1)
+    else if (node.visible) return false
+  }
+  return added.every((node) => !node.visible || (!!keyboard && contains(keyboard, center(node.bounds))))
+}

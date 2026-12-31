@@ -32,9 +32,15 @@ it('writes a note, reads it, and finds it again', () => {
   cy.wait(10_000) // Joplin prepares new notes for its search in the background, and does not refresh the results.
   cy.mobile.getByLabel('Search').last().tap()
   cy.mobile.getByTestId('search-bar').type('eggs')
-  cy.mobile.hideKeyboard() // While it is open, the first tap on this list only closes the keyboard.
+  // While the keyboard is open, the first tap on this list only closes it. The Cypress log says so.
+  // Other tests should call cy.mobile.hideKeyboard() here instead.
+  const notes = []
+  cy.on('log:changed', ({ message }) => { if (/only closed the keyboard/.test(message)) notes.push(message) })
+  cy.mobile.getByText('Groceries for Friday', { exact: true }).tap()
+  cy.wrap(notes).should('not.be.empty').then(() => { notes.length = 0 })
   cy.mobile.getByText('Groceries for Friday', { exact: true }).tap()
   cy.mobile.getByText('bread', { exact: true }).should('be.visible')
+  cy.wrap(notes).should('be.empty') // The second tap opened the note.
 })
 
 it('reads a long note to its end and back', () => {
