@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.cache/
+cypress/screenshots/
+cypress/videos/
+.DS_Store
+Icon?

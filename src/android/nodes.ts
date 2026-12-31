@@ -1,0 +1,64 @@
+import type { Bounds, MobileNode } from '../driver/types'
+
+/** An element as the on-device helper reports it. Flags are only present when true. */
+export interface AndroidNode {
+  id: string
+  class: string
+  package: string
+  resourceId?: string
+  text?: string
+  label?: string
+  hint?: string
+  checked?: boolean
+  clickable?: true
+  disabled?: true
+  hidden?: true
+  focused?: true
+  editable?: true
+  password?: true
+  heading?: true
+  bounds: Bounds
+  children?: AndroidNode[]
+}
+
+const ROLES: Record<string, string> = {
+  Button: 'button', ImageButton: 'button', FloatingActionButton: 'button',
+  EditText: 'textbox', AutoCompleteTextView: 'textbox',
+  CheckBox: 'checkbox', Switch: 'switch', ToggleButton: 'switch', RadioButton: 'radio',
+  ImageView: 'img', SeekBar: 'slider', ProgressBar: 'progressbar', Spinner: 'combobox',
+  ListView: 'list', GridView: 'grid', RecyclerView: 'list',
+}
+
+function roleOf(node: AndroidNode): string | undefined {
+  if (node.editable) return 'textbox'
+  if (node.heading) return 'heading'
+  const role = ROLES[node.class.split('.').pop()!]
+  if (role && role !== 'img') return role
+  // Compose and React Native draw their own buttons as plain clickable views.
+  if (node.clickable && /\.(View|ViewGroup|FrameLayout)$/.test(node.class)) return 'button'
+  return role
+}
+
+/** `com.example:id/email` becomes `email`. Compose and React Native ids have no prefix to remove. */
+function testIdOf(resourceId?: string): string | undefined {
+  return resourceId?.replace(/^[\w.]+:id\//, '')
+}
+
+export function toMobileNode(node: AndroidNode): MobileNode {
+  return {
+    id: node.id,
+    role: roleOf(node),
+    nativeType: node.class,
+    testId: testIdOf(node.resourceId),
+    text: node.text,
+    label: node.label,
+    placeholder: node.hint,
+    checked: node.checked,
+    enabled: !node.disabled,
+    visible: !node.hidden && node.bounds[2] > 0 && node.bounds[3] > 0,
+    focused: !!node.focused,
+    password: !!node.password,
+    bounds: node.bounds,
+    children: (node.children ?? []).map(toMobileNode),
+  }
+}

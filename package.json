@@ -1,0 +1,44 @@
+{
+  "name": "cypress-native",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Test native mobile apps with Cypress. Drives Android through adb, without Appium.",
+  "license": "UNLICENSED",
+  "main": "./dist/plugin.js",
+  "types": "./dist/plugin.d.ts",
+  "exports": {
+    ".": "./dist/plugin.js",
+    "./plugin": {
+      "types": "./dist/plugin.d.ts",
+      "default": "./dist/plugin.js"
+    },
+    "./support": {
+      "types": "./dist/support/index.d.ts",
+      "default": "./dist/support/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "assets"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "cypress": ">=13"
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "build:helper": "./scripts/build-helper.sh",
+    "build:demo": "./scripts/build-demo-app.sh",
+    "test:unit": "npm run build && node --test test/*.test.js",
+    "cy:open": "npm run build && cypress open --e2e",
+    "cy:run": "npm run build && cypress run",
+    "cy:must-fail": "npm run build && cypress run --config 'specPattern=cypress/must-fail/*.cy.js'"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "cypress": "^16.7.0",
+    "typescript": "^5.9.3"
+  }
+}

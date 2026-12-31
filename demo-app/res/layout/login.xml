@@ -1,0 +1,20 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:fitsSystemWindows="true">
+  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+      android:orientation="vertical" android:padding="24dp">
+    <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="Sign in" android:textSize="28sp" android:paddingBottom="24dp" />
+    <EditText android:id="@+id/email" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:hint="Email" android:inputType="textEmailAddress" android:importantForAutofill="no" />
+    <EditText android:id="@+id/password" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:hint="Password" android:inputType="textPassword" android:importantForAutofill="no" />
+    <CheckBox android:id="@+id/remember" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="Remember me" />
+    <TextView android:id="@+id/error" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textColor="#B00020" android:visibility="gone" />
+    <Button android:id="@+id/sign_in" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="Sign in" android:enabled="false" />
+    <ProgressBar android:id="@+id/loading" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="center" android:visibility="gone" />
+  </LinearLayout>
+</ScrollView>
