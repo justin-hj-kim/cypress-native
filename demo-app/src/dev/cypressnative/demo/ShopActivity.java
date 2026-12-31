@@ -19,11 +19,13 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.net.URL;
 import java.util.ArrayList;
 
 /**
  * Screens that are hard to swipe: a fixed header and footer on top of the content, a row that swipes sideways,
  * a list inside a page, and a feed that never ends. Opened with cypress-native-demo://page or ://feed.
+ * With ?server=http://… the feed waits for that server before it adds rows, and shows no spinner.
  */
 public class ShopActivity extends Activity {
     private static final int LOAD_MS = 600;
@@ -86,12 +88,13 @@ public class ShopActivity extends Activity {
 
     /** Loads 20 more rows, a moment after the last one shows, for ever. */
     private View feed() {
+        String server = getIntent().getData().getQueryParameter("server");
         ArrayList<String> posts = new ArrayList<>();
         ListView list = new ListView(this);
         list.setId(R.id.feed);
         list.setClipToPadding(false);
         list.setPadding(0, dp(64), 0, dp(88));
-        list.addFooterView(new ProgressBar(this));
+        if (server == null) list.addFooterView(new ProgressBar(this));
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, posts);
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, view, position, id) -> status.setText("Tapped Post " + (position + 1)));
@@ -107,10 +110,19 @@ public class ShopActivity extends Activity {
             @Override public void onScroll(AbsListView view, int first, int visible, int total) {
                 if (loading[0] || first + visible < total) return;
                 loading[0] = true;
-                list.postDelayed(load, LOAD_MS);
+                if (server == null) list.postDelayed(load, LOAD_MS);
+                else new Thread(() -> { fetch(server); list.post(load); }).start();
             }
         });
         return list;
+    }
+
+    private static void fetch(String url) {
+        try {
+            new URL(url).openStream().close();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private View bar(int id, String title, View content) {

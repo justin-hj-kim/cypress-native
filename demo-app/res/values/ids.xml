@@ -8,4 +8,9 @@
   <item type="id" name="reviews" />
   <item type="id" name="note" />
   <item type="id" name="feed" />
+  <item name="folders" type="id" />
+  <item name="messages" type="id" />
+  <item name="search" type="id" />
+  <item name="photo" type="id" />
+  <item name="add" type="id" />
 </resources>

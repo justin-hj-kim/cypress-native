@@ -27,6 +27,11 @@ export interface CypressNativeOptions {
    * loaded yet. On by default. `timeout` limits one search through a list, 20 seconds by default.
    */
   autoSwipe?: boolean | { timeout: number }
+  /**
+   * How long the end of a list may take to load more, in milliseconds. By default, up to 10 seconds while the app shows
+   * a spinner or waits for a server, and 1 second when it does neither.
+   */
+  loadTimeout?: number
   /** What cy.mobile.hideKeyboard() presses. "back" by default, which is the safest: it reaches only the keyboard. */
   hideKeyboardKey?: HideKey
   /** Replaces the built-in Android driver, e.g. with one for a device cloud. */
@@ -43,6 +48,7 @@ export function cypressNative(
     apk: options.apk,
     permissions: options.permissions,
     autoSwipe: options.autoSwipe,
+    loadTimeout: options.loadTimeout,
     hideKeyboardKey: options.hideKeyboardKey,
     projectRoot: config.projectRoot,
     screenshotsFolder: config.screenshotsFolder || 'cypress/screenshots',

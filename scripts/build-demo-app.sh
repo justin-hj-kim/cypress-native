@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 source scripts/android-env.sh
 OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
 "$TOOLS/aapt2" compile --dir demo-app/res -o "$OUT/res.zip"
-"$TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest demo-app/AndroidManifest.xml --java "$OUT/gen" -o "$OUT/base.apk" "$OUT/res.zip"
+"$TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest demo-app/AndroidManifest.xml -A demo-app/assets --java "$OUT/gen" -o "$OUT/base.apk" "$OUT/res.zip"
 javac --release 17 -Xlint:-options -cp "$ANDROID_JAR" -d "$OUT/classes" $(find demo-app/src "$OUT/gen" -name '*.java')
 "$TOOLS/d8" --min-api 29 --lib "$ANDROID_JAR" --output "$OUT" $(find "$OUT/classes" -name '*.class')
 (cd "$OUT" && zip -q base.apk classes.dex)

@@ -1,4 +1,5 @@
 const { test } = require('node:test')
+const { readFileSync } = require('node:fs')
 const assert = require('node:assert/strict')
 const { Session } = require('../dist/session')
 const { coverAt, findLane, mainSwipeable, pathTo } = require('../dist/geometry')
@@ -23,7 +24,7 @@ function fakeDriver(screens, extra = {}) {
   const record = (name) => async (...args) => { calls.push([name, ...args]) }
   return {
     calls,
-    connect: record('connect'), tap: record('tap'), typeText: record('typeText'), setText: record('setText'),
+    connect: record('connect'), tap: record('tap'), doubleTap: record('doubleTap'), typeText: record('typeText'), setText: record('setText'),
     pressKey: record('pressKey'), swipe: record('swipe'), back: record('back'),
     hideKeyboard: record('hideKeyboard'), rotate: record('rotate'), uninstallApp: record('uninstallApp'),
     reveal: async (id) => { calls.push(['reveal', id]); return false },
@@ -257,12 +258,12 @@ test('parses special keys the way cy.type() does', () => {
 
 const text = (id, value, bounds) => node({ id, text: value, bounds })
 /** A list of 100 px rows behind a header (0-200) and a footer (1700-2000), as a real app would report it. */
-function shop({ rows = 40, offset = 0, header = 1, extra = [], inner, bars = true } = {}) {
+function shop({ rows = 40, offset = 0, header = 1, extra = [], inner, bars = true, listLayer = 0 } = {}) {
   const max = rows * 100 - 2000 + 500
   const children = Array.from({ length: rows }, (_, i) => text(`row-${i + 1}`, `Row ${i + 1}`, [0, 200 + i * 100 - offset, 1000, 100]))
     .filter(({ bounds: [, y] }) => y > -100 && y < 2000) // Only what shows exists, as in a real list.
   if (inner) children.push(inner)
-  const list = node({ id: 'list', testId: 'rows', bounds: [0, 0, 1000, 2000], layer: 0, children,
+  const list = node({ id: 'list', testId: 'rows', bounds: [0, 0, 1000, 2000], layer: listLayer, children,
     swipes: [offset < max && 'up', offset > 0 && 'down'].filter(Boolean) })
   const bar = (id, y, height) => node({ id, testId: id, clickable: true, layer: header, bounds: [0, y, 1000, height] })
   return { hash: `${offset}`, screen: { width: 1000, height: 2000, scale: 2 },
@@ -294,7 +295,10 @@ test('a swipe starts where nothing covers the list, and not inside a list within
   assert.ok(lane.start[1] < 1000 && lane.start[1] > 900, `started at ${lane.start}`)
   assert.ok(lane.from >= 190 && lane.to <= 1720)
   assert.ok(findLane(screen, 'down', list).start[1] < 260)
-  assert.ok(findLane(screen, 'left', list).start[0] <= 920) // The very edge is the system's.
+  // The very edge is the system's: 36 dp at the sides, 48 dp at the top and bottom, however small the screen is.
+  assert.ok(findLane(screen, 'left', list).start[0] <= 1000 - 72)
+  const small = { ...screen, screen: { width: 1000, height: 700, scale: 2 } }
+  assert.ok(findLane(small, 'up', list).start[1] <= 700 - 96)
 })
 
 test('the main list is the one a finger would land on', () => {
@@ -395,6 +399,69 @@ test('swipeUntil goes one way only and ends with the element clear of the footer
   const y = 200 + 29 * 100 - state.offset + 50
   assert.ok(y > 200 && y < 1700, `ended at ${y}`)
   assert.match((await until(driver, 'up', 'Row 1')).message, /Swiped "rows" up until it ended/)
+})
+
+test('in web content, moves a row that something overlaps to the middle before tapping it', async () => {
+  const web = { header: undefined, listLayer: undefined }
+  // shop() would fill in a default for undefined, so take the numbers away afterwards, as web content does.
+  const { driver, state } = shopDriver(web)
+  const { observe } = driver
+  driver.observe = async () => {
+    const screen = await observe()
+    for (const child of screen.roots[0].children) delete child.layer
+    return screen
+  }
+  assert.equal((await session(driver).handle(tap(text('row-16', 'Row 16'), 6000))).status, 'ok')
+  assert.ok(state.offset > 0)
+  assert.ok(taps(driver)[0][2] > 200 && taps(driver)[0][2] < 1700, `tapped at ${taps(driver)[0]}`)
+  // The footer itself always has rows under it. It is tapped all the same, after one try to get it clear.
+  const footer = node({ id: 'footer', testId: 'footer' })
+  assert.equal((await session(driver).handle(tap(footer, 6000))).status, 'ok')
+  assert.deepEqual(taps(driver)[1], ['tap', 500, 1850])
+})
+
+/** A list at its end, whose app asks a server for more and gets it after `delay` ms. */
+function loadingShop({ delay, asks = true }) {
+  const askedAt = Date.now()
+  const { driver, state } = shopDriver({ offset: 2500 })
+  const { observe } = driver
+  const isAnswered = () => Date.now() - askedAt >= delay
+  driver.observe = () => { if (isAnswered()) state.rows = 60; return observe() }
+  let looks = 0
+  driver.traffic = async () => {
+    const hasAsked = asks && looks++ > 0
+    return { appId: 'com.a', sentBytes: hasAsked ? 400 : 0, sentPackets: hasAsked ? 3 : 0,
+      receivedBytes: hasAsked && isAnswered() ? 900 : 52, receivedPackets: hasAsked && isAnswered() ? 3 : 1 }
+  }
+  return driver
+}
+const row50 = { op: 'swipeUntil', direction: 'up', locator: byText('Row 50'), timeout: 20000 }
+
+test('waits at the end of a list for as long as the app waits for a server', { concurrency: true }, async (t) => {
+  await Promise.all([
+    t.test('and goes on once there is more', async () => {
+      assert.equal((await session(loadingShop({ delay: 3000 })).handle(row50)).status, 'ok')
+    }),
+    t.test('but not when it asked for nothing', async () => {
+      const response = await session(loadingShop({ delay: 3000, asks: false })).handle(row50)
+      assert.match(response.message, /Nothing more loaded within 1\.\d seconds of the end. If it needs longer, set loadTimeout/)
+    }),
+    t.test('or for as long as the test says', async () => {
+      const slow = () => loadingShop({ delay: 3000, asks: false })
+      assert.equal((await session(slow()).handle({ ...row50, loadTimeout: 5000 })).status, 'ok')
+      assert.equal((await session(slow(), { loadTimeout: 5000 }).handle(row50)).status, 'ok')
+      assert.match((await session(loadingShop({ delay: 3000 })).handle({ ...row50, loadTimeout: 500 })).message, /within 0\.\d seconds/)
+    }),
+  ])
+})
+
+test('every example in the docs is one of the tests', () => {
+  const read = (path) => readFileSync(`${__dirname}/../${path}`, 'utf8')
+  const spec = read('cypress/e2e/examples.cy.js')
+  const examples = [...read('docs/examples.md').matchAll(/```js\n([\s\S]*?)\n```/g)].map(([, code]) => code)
+    .filter((code) => !code.startsWith('// cypress.config.js'))
+  for (const example of examples) assert.ok(spec.includes(example), `Not in examples.cy.js:\n${example}`)
+  assert.equal(examples.length, spec.match(/^(it|beforeEach)\(/gm).length)
 })
 
 test('text patterns survive the trip to the plugin', () => {

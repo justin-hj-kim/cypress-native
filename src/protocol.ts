@@ -8,6 +8,7 @@ export type Target = Pick<MobileNode, 'id' | 'testId' | 'text' | 'label'> & { ed
 
 export type ElementAction =
   | { kind: 'tap' }
+  | { kind: 'doubleTap' }
   | { kind: 'longPress'; durationMs: number }
   | { kind: 'type'; keys: Array<{ text: string } | { special: SpecialKey }> }
   | { kind: 'clear' }
@@ -23,7 +24,7 @@ export type Request =
   | { op: 'find'; since?: string; locator: Locator; visible: boolean; timeout: number }
   /** Swipes through the main list or page for it. */
   | { op: 'search'; locator: Locator; timeout: number }
-  | { op: 'swipeUntil'; within?: Target; direction: SwipeDirection; locator: Locator; timeout: number }
+  | { op: 'swipeUntil'; within?: Target; direction: SwipeDirection; locator: Locator; timeout: number; loadTimeout?: number }
   /** `isolate` identifies the running test. Its first launch of an app starts clean. */
   | { op: 'launchApp'; appId?: string; options?: LaunchOptions; isolate?: string }
   | { op: 'installApp'; path: string }

@@ -22,8 +22,9 @@ function answerFor(name: string, permissions: Permissions): PermissionAnswer {
 /**
  * The commands that give each permission its answer before the app starts, so Android never shows the alert.
  * `dump` is the output of `dumpsys package <app>`, which lists the permissions Android would ask about.
+ * `resetAsked` takes back earlier answers to those that Android should ask about.
  */
-export function permissionCommands(appId: string, dump: string, permissions: Permissions, fresh: boolean): string[] {
+export function permissionCommands(appId: string, dump: string, permissions: Permissions, resetAsked: boolean): string[] {
   const app = shellQuote(appId)
   const section = /runtime permissions:\n((?:\s+[\w.]+: granted=.*\n?)*)/.exec(dump)?.[1] ?? ''
   const commands: string[] = []
@@ -37,7 +38,7 @@ export function permissionCommands(appId: string, dump: string, permissions: Per
     if (answer === 'allow') {
       if (isFixed) commands.push(`pm clear-permission-flags ${app} ${name} user-fixed`)
       if (!isGranted) commands.push(`pm grant ${app} ${name}`)
-    } else if (!isLegacy && (answer === 'deny' || fresh)) {
+    } else if (!isLegacy && (answer === 'deny' || resetAsked)) {
       if (isGranted) commands.push(`pm revoke ${app} ${name}`)
       // "User fixed" is what Android records for "Don't allow, and don't ask again".
       if (answer === 'deny' && !isFixed) commands.push(`pm set-permission-flags ${app} ${name} user-set user-fixed`)

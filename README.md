@@ -60,6 +60,7 @@ import 'cypress-native/support'
 | `avd` | Emulator to use by name, started if it isn't running. Needed when several are running. Otherwise the running one, or your first one, is used |
 | `permissions` | Answers permission alerts before they appear: `'allow'` (default), `'deny'` or `'ask'`. See below |
 | `autoSwipe` | Swipes to an element by itself (default). `false` turns it off; `{ timeout: 40000 }` changes the 20 seconds one search may take. See below |
+| `loadTimeout` | How long the end of a list may take to load more, in milliseconds. See [Lists that load more](#lists-that-load-more) |
 | `hideKeyboardKey` | What `hideKeyboard()` presses: `'back'` (default), `'escape'` or `'enter'` |
 | `animations` | `true` leaves device animations on. By default they are off on emulators during a run and restored afterwards |
 | `driver` | Replaces the Android driver, for example with one for a device cloud |
@@ -86,7 +87,7 @@ cypressNative(on, config, {
 To test the alert itself, use `'ask'` for that launch and tap it like any other button:
 
 ```js
-cy.mobile.launchApp({ permissions: 'ask' })
+cy.mobile.launchApp({ permissions: 'ask' }) // asks again, even if an earlier launch allowed it
 cy.mobile.getByRole('button', { name: 'Allow', exact: true }).tap()
 ```
 
@@ -94,7 +95,7 @@ Kinds: `notifications`, `location`, `camera`, `microphone`, `contacts`, `calenda
 
 ## Swiping
 
-Directions are the way the finger moves: `up` shows what is further down.
+Complete examples are in [docs/examples.md](docs/examples.md#swipe). Directions are the way the finger moves: `up` shows what is further down.
 
 **Usually you don't swipe at all.** The plugin does it when an element can't be reached:
 
@@ -104,7 +105,7 @@ cy.mobile.getByText('Order 38').should('be.visible')   // a row the list has not
 ```
 
 - **The element exists but is off screen or covered:** it is moved into view before the action.
-- **The element doesn't exist yet:** once it has been missing from a quiet screen for a second, the main list is swiped to its end, then back to its start. It stops there, or after 20 seconds.
+- **The element doesn't exist yet:** once it has been missing from a quiet screen for a second, the [main list](#which-list-is-swiped) is swiped to its end, then back to its start. It stops there, or after 20 seconds.
 - **Never** for `should('not.exist')`, `should('have.length', 0)` or `should(callback)`, where the element may be meant to be absent.
 
 Pass `{ autoSwipe: false }` to a `getBy` command or an action to keep the page where it is.
@@ -121,7 +122,33 @@ cy.mobile.swipeUntil('up', { text: 'Post 75' }, { timeout: 90000 })
 
 Swipes start on a spot that belongs to the list, not on a header, footer or floating button. They slow down before letting go, so the list doesn't fly on and skip rows.
 
+### Which list is swiped
+
+Android reports which parts of a screen can be swiped, in any app. The plugin uses that and never looks for particular names or layouts. When you don't say which list you mean, it takes the **main list**: the one that covers the most of the screen, in the window in front. A page that scrolls counts as a list too.
+
+Everything else that can be swiped is left alone: a carousel, a list inside the page, or the narrower of two lists side by side. If an element isn't found, the error names the others that are on the screen at that moment, so you know where to point `.swipeUntil()`.
+
+### Lists that load more
+
+At the end of a list, the plugin waits in case more is loading:
+
+| What it sees | How long it waits |
+|---|---|
+| A spinner in the list, or the app waiting for a server | Up to 10 seconds |
+| A server that has just answered | 2 seconds |
+| Neither | 1 second |
+
+It goes on as soon as more rows show. Whether the app waits for a server comes from Android's own count of what each app sends and receives, so it works without a spinner. An app that sends other things in the background, such as analytics, can make the real end of a list take up to 10 seconds too.
+
+Set `loadTimeout` to decide for yourself, for one command or as a plugin option for all of them. It then always waits that long at the end of a list:
+
+```js
+cy.mobile.swipeUntil('up', { text: 'Post 75' }, { loadTimeout: 20000 })
+```
+
 ## Supported commands
+
+Every command has a complete example in [docs/examples.md](docs/examples.md).
 
 ### Find an element
 
@@ -140,9 +167,10 @@ They retry like any Cypress query. Text matches in part, like `cy.contains()`. P
 | Command | What it does |
 |---|---|
 | `.tap()` or `.click()` | Taps it |
+| `.doubleTap()` or `.dblclick()` | Taps it twice, quickly enough to count as one gesture |
 | `.longPress()` | Presses and holds. `{ durationMs: 800 }` by default |
 | `.swipe(direction)` | Swipes across it, such as a row of cards or a list inside the page |
-| `.swipeUntil(direction, target)` | Swipes it until the target inside it can be tapped. Yields the target |
+| `.swipeUntil(direction, target)` | Swipes it until the target inside it can be tapped, such as `.swipeUntil('left', { text: 'Shoes' })`. Yields the target |
 | `.type()` | Types into it. Supports `{enter}`, `{backspace}`, `{del}` and `{selectAll}` |
 | `.clear()` | Empties a text field |
 | `.check()`, `.uncheck()` | Sets a checkbox or switch |
@@ -155,22 +183,24 @@ Actions fail if something covers the element and it can't be moved clear. Pass `
 
 | Command | What it does |
 |---|---|
-| `cy.mobile.launchApp()`, `terminateApp()` | Starts or closes the app |
-| `cy.mobile.installApp(path)`, `uninstallApp()` | Installs an `.apk` file, or removes the app |
+| `cy.mobile.launchApp(appId?, options?)` | Starts the app |
+| `cy.mobile.terminateApp(appId?)` | Closes the app |
+| `cy.mobile.installApp(path)` | Installs an `.apk` file |
+| `cy.mobile.uninstallApp(appId?)` | Removes the app and its data |
 | `cy.mobile.openUrl(url)` | Opens a link or deep link |
 | `cy.mobile.swipe(direction)` | Swipes the main list or page. `{ distance: 0.7 }` of what shows by default |
 | `cy.mobile.swipeUntil(direction, target)` | Swipes the main list or page until the target can be tapped. Yields the target |
 | `cy.mobile.rotate('landscape')` | Turns the device, and the Cypress app pane with it. Each test starts in portrait |
-| `cy.mobile.hideKeyboard()` | Closes the keyboard, if there is one. Presses Back, which reaches only the keyboard. For apps where that doesn't work, pass `{ key: 'escape' }` or `{ key: 'enter' }`. Either can also leave the screen or submit a form |
+| `cy.mobile.hideKeyboard()` | Closes the keyboard, if there is one. Presses Back, which reaches only the keyboard. For apps where that doesn't work, pass `{ key: 'enter' }` to tap Done (or Next, or Search) on the keyboard itself, or `{ key: 'escape' }`. Either can also submit a form or leave the screen |
 | `cy.mobile.back()`, `home()` | Presses Back or Home |
 | `cy.mobile.screenshot(name)` | Saves a full-size picture of the device |
 
-App commands use the `appId` option unless you pass another app id.
+`appId?` means you can leave it out. The command then uses the `appId` option from your config, never whichever app happens to be on the screen.
 
 ### Standard Cypress commands
 
 - **Work as usual:** `cy.get()` and `cy.contains()`, commands that narrow a selection such as `.first()`, `.eq()` and `.filter()`, and `.should()`, `.then()` and `.as()`. Text fields use `have.value`; everything else uses `have.text`.
-- **Not supported on device elements:** `.dblclick()`, `.rightclick()`, `.trigger()`, `.select()`, `.selectFile()`, `.focus()`, `.blur()`, `.submit()`, `.scrollIntoView()` and `.scrollTo()`. They fail with a message that says so, instead of passing without touching the device.
+- **Not supported on device elements:** `.rightclick()`, `.trigger()`, `.select()`, `.selectFile()`, `.focus()`, `.blur()`, `.submit()`, `.scrollIntoView()` and `.scrollTo()`. They fail with a message that says so, instead of passing without touching the device.
 
 ## How it works
 
@@ -188,13 +218,15 @@ Cypress test  ->  plugin (Node)  ->  adb  ->  helper on the device
 
 - Only `.apk` files can be installed. Apps split into several files (`.xapk`, `.apks`, `.apkm`) are not supported.
 - Automatic swiping searches the main list only. Other lists on the screen are named in the error, for you to use `.swipeUntil()` on.
-- Fixed headers inside web content can't be told apart from what is under them, because Android doesn't say which is in front.
+- Inside web content, Android doesn't say what is in front. Where two elements overlap there, the plugin moves the one you want to the middle of the screen first. If it can't be moved clear, the tap can land on the element in front.
 - `cy.get()` and `cy.contains()` don't search a list. The `cy.mobile.getBy` commands do.
 - One device per Cypress process.
 - Web content inside the app (webviews) is read like native elements: text, labels and roles work, CSS selectors do not.
 - Android's own copy and paste menu can't be tapped, because the system does not expose its buttons (seen on API 37). Use `.copy()` and `.paste()`.
 - An app can refuse to let its text be copied, and passwords never can be. `.copy()` then fails and says why.
-- Tested on one emulator only: Android API 37 on an Apple silicon Mac.
+- The network signal for loading lists was only tried on Android API 37. Where a device doesn't provide it, the end of a list without a spinner gets 3 seconds instead of 1.
+- `hideKeyboard({ key: 'enter' })` finds the Done key on Google's keyboard. With another keyboard it sends a plain Enter, which may not close it.
+- Tested on phone emulators only: Android API 37 on an Apple silicon Mac. Tablets are untested.
 
 ## Working on this repo
 
@@ -204,6 +236,7 @@ npm run cy:run         # demo tests on the emulator
 npm run cy:must-fail   # every test here must fail; proves the checks are real
 npm run cy:wikipedia   # tests against a real app, see below
 npm run build:helper   # after changing android-helper/
+npm run build:demo     # after changing demo-app/
 ```
 
 `cypress/real-apps/` runs against the real [Wikipedia app](https://f-droid.org/packages/org.wikipedia/), whose content changes daily. To run it, download the APK from that page and save it as `cypress/real-apps/wikipedia.apk`. The tests install it.

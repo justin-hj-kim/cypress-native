@@ -3,6 +3,7 @@ import type { MobileDriver, MobileNode, ObserveOptions, Snapshot, SwipeDirection
 import {
   center, contains, coverAt, findLane, isVertical, last, mainSwipeable, opposite, paths, pathTo, visibleBounds, type Path, type Point,
 } from './geometry'
+import { TrafficWatch } from './traffic'
 
 /**
  * How much of the uncovered part one swipe moves while searching. Swipes land up to 5% short and never too far, so
@@ -13,9 +14,16 @@ const SWIPE_MS = 300
 /** The finger covers this much before an app takes it for a swipe. Shorter moves do nothing. */
 const SHORTEST_DP = 24
 const SETTLE_MS = 1_000
-/** How long the end of a list may take to load more, and how long when it shows that it is loading. */
+/** How long the end of a list may take to load more: without any sign of it, */
 const LOAD_MS = 1_000
-const LOADING_MS = 5_000
+/** on a platform that does not tell whether the app is waiting for a server, */
+const LOAD_UNKNOWN_MS = 3_000
+/** and with a spinner or a request that has no answer yet. */
+const LOADING_MS = 10_000
+/** An answer needs a moment to show, and another request may follow it. */
+const ANSWERED_MS = 2_000
+/** Web content reports where an element went up to 0.3 seconds after it moved. Until then it seems not to have. */
+const REVEALED_MS = 400
 /** How long to wait for a list to show up at all. */
 const LIST_MS = 4_000
 const POLL_MS = 60
@@ -29,17 +37,32 @@ export interface Search {
   within?: string
   /** Go on until the element can be touched. Otherwise, until it exists. */
   untilTouchable?: boolean
+  /** How long the end may take to load more. By default, as long as it seems to be loading. */
+  loadTimeout?: number
   deadline: number
   signal?: AbortSignal
 }
 
-export interface SearchResult { found: boolean; swipes: number; seen: number; where?: string; ranOutOfTime: boolean; others: string[] }
+export interface SearchResult {
+  found: boolean
+  swipes: number
+  seen: number
+  where?: string
+  ranOutOfTime: boolean
+  others: string[]
+  /** How long the end of the list was given to load more. */
+  waitedMs?: number
+}
 
 export class Swiper {
+  readonly traffic: TrafficWatch
+
   constructor(
     private readonly driver: MobileDriver,
     private readonly observe: (options?: ObserveOptions) => Promise<Snapshot>,
-  ) {}
+  ) {
+    this.traffic = new TrafficWatch(driver)
+  }
 
   /** Swipes an element, or the main list or page. `distance` is a part of what is uncovered, 0 to 1. */
   async swipe(direction: SwipeDirection, distance: number, durationMs?: number, within?: string): Promise<void> {
@@ -76,7 +99,10 @@ export class Swiper {
     const visible = node.visible ? visibleBounds(path, snapshot) : undefined
     if (!visible && !tried.reveal) {
       tried.reveal = true
-      if (await this.driver.reveal(node.id)) return true
+      if (await this.driver.reveal(node.id)) {
+        await sleep(REVEALED_MS)
+        return true
+      }
     }
     for (let i = path.length - 2; i >= 0; i--) {
       for (const forward of ['up', 'left'] as const) {
@@ -98,10 +124,11 @@ export class Swiper {
   }
 
   /** Swipes step by step until the element turns up, every direction has come to its end, or time runs out. */
-  async search({ matches, directions, within, untilTouchable, deadline, signal }: Search): Promise<SearchResult> {
+  async search({ matches, directions, within, untilTouchable, loadTimeout, deadline, signal }: Search): Promise<SearchResult> {
     const seen = new Set<string>()
     const result: SearchResult = { found: false, swipes: 0, seen: 0, ranOutOfTime: false, others: [] }
     let direction = directions[0]
+    void this.traffic.look()
     const look = async (): Promise<{ snapshot: Snapshot; list?: Path }> => {
       const snapshot = await this.observe({ idleTimeout: SETTLE_MS })
       signal?.throwIfAborted()
@@ -150,13 +177,16 @@ export class Swiper {
         if (!list) return result
         if (stuck < 2 && last(list).swipes?.includes(direction) && await this.drag(snapshot, direction, SEARCH_STEP, list)) {
           result.swipes++
+          void this.traffic.look()
           view = await look()
           stuck = view.list && last(view.list).id === last(list).id && !hasMoved(list, view.list, view.snapshot) ? stuck + 1 : 0
           continue
         }
         const isForward = direction === 'up' || direction === 'left'
         if (!isForward) break
-        if (!await this.loadsMore(list, direction, deadline, signal)) {
+        const waitingSince = Date.now()
+        if (!await this.loadsMore(list, direction, { loadTimeout, deadline, signal })) {
+          result.waitedMs = Date.now() - waitingSince
           if (Date.now() >= deadline) return { ...result, ranOutOfTime: true } // It may still have been loading.
           break
         }
@@ -172,21 +202,39 @@ export class Swiper {
     return !!lane && lane.to - lane.from >= 0.8 * last(list).bounds[isVertical(direction) ? 3 : 2]
   }
 
-  private async loadsMore(list: Path, direction: SwipeDirection, deadline: number, signal?: AbortSignal): Promise<boolean> {
+  /** Waits at the end of a list, for as long as it may still be loading more. */
+  private async loadsMore(
+    list: Path, direction: SwipeDirection,
+    { loadTimeout, deadline, signal }: Pick<Search, 'loadTimeout' | 'deadline' | 'signal'>,
+  ): Promise<boolean> {
+    const { traffic } = this
     const node = last(list)
     const couldMove = node.swipes?.includes(direction)
-    const isLoading = [...paths([node])].some((path) => last(path).role === 'progressbar' && last(path).visible)
-    const until = Math.min(deadline, Date.now() + (isLoading ? LOADING_MS : LOAD_MS))
-    while (Date.now() < until) {
+    const startedAt = Date.now()
+    let hasSpinner = showsSpinner(list)
+    const mayBeLoading = () => {
+      const waited = Date.now() - startedAt
+      if (loadTimeout !== undefined) return waited < loadTimeout
+      if (waited < (traffic.isKnown ? LOAD_MS : LOAD_UNKNOWN_MS)) return true
+      // Some requests stay open for good, so an old one does not count.
+      const quietMs = Date.now() - traffic.activeAt
+      return waited < LOADING_MS && (hasSpinner || quietMs < (traffic.isWaiting ? LOADING_MS : ANSWERED_MS))
+    }
+    while (Date.now() < deadline && mayBeLoading()) {
       await sleep(POLL_MS)
-      const snapshot = await this.observe()
+      const [snapshot] = await Promise.all([this.observe(), traffic.look()])
       const now = pathTo(snapshot.roots, node.id)
       signal?.throwIfAborted()
       if (!now) return false
+      hasSpinner = showsSpinner(now)
       if ((!couldMove && last(now).swipes?.includes(direction)) || hasMoved(list, now, snapshot)) return true
     }
     return false
   }
+}
+
+function showsSpinner(list: Path): boolean {
+  return [...paths([last(list)])].some((path) => last(path).role === 'progressbar' && last(path).visible)
 }
 
 function findMatch(snapshot: Snapshot, matches: Search['matches'], mustBeVisible?: boolean): Path | undefined {

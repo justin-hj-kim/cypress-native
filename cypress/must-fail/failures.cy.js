@@ -9,7 +9,7 @@ describe('must fail', { defaultCommandTimeout: 1200 }, () => {
   it('tapping a disabled button', () => { cy.mobile.getByRole('button', { name: 'Sign in' }).tap() })
   it('tapping an ambiguous match', () => { cy.mobile.getByText('Sign in').tap() })
   it('typing into something that is not a field', () => { cy.mobile.getByTestId('title').type('hello') })
-  it('unsupported command on a device element', () => { cy.mobile.getByTestId('title').dblclick() })
+  it('unsupported command on a device element', () => { cy.mobile.getByTestId('title').rightclick() })
   it('a row that is not in the list', () => {
     cy.mobile.openUrl('cypress-native-demo://page')
     cy.mobile.getByText('Product 99').tap()
@@ -17,6 +17,12 @@ describe('must fail', { defaultCommandTimeout: 1200 }, () => {
   it('a post that an endless feed never shows', () => {
     cy.mobile.openUrl('cypress-native-demo://feed')
     cy.mobile.swipeUntil('up', { text: 'Post 0' }, { timeout: 5000 })
+  })
+  it('a feed that is slower than loadTimeout allows', () => {
+    cy.task('slowServer', 4000).then((server) => {
+      cy.mobile.openUrl(`cypress-native-demo://feed?server=${encodeURIComponent(server)}`)
+    })
+    cy.mobile.swipeUntil('up', { text: 'Post 50' }, { loadTimeout: 1500 })
   })
   it('an element left under the footer because swiping is off', () => {
     cy.mobile.openUrl('cypress-native-demo://page')

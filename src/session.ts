@@ -2,7 +2,9 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { HideKey, MobileDriver, MobileNode, ObserveOptions, Orientation, Permissions, Snapshot, SwipeDirection } from './driver/types'
-import { center, contains, coverAt, last, mainSwipeable, paths, pathTo, uncoveredPoint, visibleBounds, type Path, type Point } from './geometry'
+import {
+  center, contains, coverAt, last, mainSwipeable, mayBeCovered, paths, pathTo, uncoveredPoint, visibleBounds, type Path, type Point,
+} from './geometry'
 import { describe, matches, type Locator } from './locator'
 import type { Request, Response, Target } from './protocol'
 import { isInView, MAX_NUDGES, nameOf, Swiper, type SearchResult } from './swiper'
@@ -33,6 +35,8 @@ export interface SessionOptions {
   apk?: string
   permissions?: Permissions
   autoSwipe?: boolean | { timeout: number }
+  /** How long the end of a list may take to load more. */
+  loadTimeout?: number
   hideKeyboardKey?: HideKey
   projectRoot: string
   screenshotsFolder: string
@@ -126,10 +130,13 @@ export class Session {
           await driver.installApp(resolve(this.options.projectRoot, this.options.apk))
           this.installed = true
         }
+        void this.swiper.traffic.look(appId)
         const isFirst = this.startsClean(appId, request.isolate)
         if (isFirst && this.rotated) await this.rotate('portrait')
         const clearState = request.options?.clearState ?? isFirst
-        await driver.launchApp(appId, { permissions: this.options.permissions, ...request.options, clearState })
+        // A relaunch keeps what the user answered, unless the test says what this launch should do.
+        const askAgain = clearState || !!request.options?.permissions
+        await driver.launchApp(appId, { permissions: this.options.permissions, ...request.options, clearState, askAgain })
         return { ...(await this.settled()), cleared: clearState }
       }
       case 'installApp':
@@ -179,7 +186,9 @@ export class Session {
   }
 
   private async settled(): Promise<Response & { status: 'ok' }> {
-    return { status: 'ok', snapshot: await this.observe({ image: true, idleTimeout: SETTLE_MS }) }
+    const snapshot = await this.observe({ image: true, idleTimeout: SETTLE_MS })
+    void this.swiper.traffic.look()
+    return { status: 'ok', snapshot }
   }
 
   private async act(
@@ -193,6 +202,7 @@ export class Session {
     const { point, node } = ready
 
     if (action.kind === 'tap') await driver.tap(...point)
+    if (action.kind === 'doubleTap') await driver.doubleTap(...point)
     if (action.kind === 'longPress') await driver.tap(...point, action.durationMs)
     if (action.kind === 'swipe') await this.swiper.swipe(action.direction, action.distance, action.durationMs, node.id)
     if (action.kind === 'copy') await driver.copyText(node.id)
@@ -216,6 +226,7 @@ export class Session {
   ): Promise<{ point: Point; node: MobileNode } | (Response & { status: 'gone' | 'error' })> {
     const canSwipe = this.searchMs > 0 && autoSwipe !== false
     const tried = {}
+    let isCentered = false
     for (;;) {
       const snapshot = await this.observe()
       signal?.throwIfAborted()
@@ -224,8 +235,19 @@ export class Session {
       const node = last(path)
       const isStill = Date.now() - this.positions.get(node.id)!.since >= STILL_MS
       const { point, problem } = this.touchPoint(snapshot, path, force || action.kind === 'swipe')
-      if (!problem && node.enabled && isStill) return { point, node }
       const isLate = Date.now() >= deadline
+      if (!problem && node.enabled && isStill) {
+        if (force || action.kind === 'swipe' || !mayBeCovered(snapshot, path, point)) return { point, node }
+        // Fixed bars are at the edges, so the middle of the page is where nothing covers it.
+        if (!isCentered && canSwipe && !isLate) {
+          isCentered = true
+          if (await this.swiper.bringCloser(snapshot, path, { reveal: true })) {
+            await this.observe({ idleTimeout: SETTLE_MS })
+            continue
+          }
+        }
+        return { point: uncoveredPoint(snapshot, path, true) ?? point, node }
+      }
       if (problem && isStill && canSwipe && !isLate) {
         if (await this.swiper.bringCloser(snapshot, path, tried)) {
           await this.observe({ idleTimeout: SETTLE_MS })
@@ -285,7 +307,8 @@ export class Session {
   private async search({ locator, timeout }: Request & { op: 'search' }, signal?: AbortSignal): Promise<Response> {
     const startedAt = Date.now()
     const result = await this.swiper.search({
-      matches: (node) => matches(node, locator), directions: ['up', 'down'], deadline: startedAt + this.searchMs, signal,
+      matches: (node) => matches(node, locator), directions: ['up', 'down'], loadTimeout: this.options.loadTimeout,
+      deadline: startedAt + this.searchMs, signal,
     })
     // The test may allow more time than swiping took, for example for a slow server.
     let isThere = result.found
@@ -313,7 +336,7 @@ export class Session {
   }
 
   private async swipeUntil(
-    { within, direction, locator, timeout }: Request & { op: 'swipeUntil' }, signal?: AbortSignal,
+    { within, direction, locator, timeout, loadTimeout = this.options.loadTimeout }: Request & { op: 'swipeUntil' }, signal?: AbortSignal,
   ): Promise<Response> {
     if (within) {
       const snapshot = await this.observe()
@@ -322,7 +345,7 @@ export class Session {
     }
     const result = await this.swiper.search({
       matches: (node) => matches(node, locator), directions: [direction], within: within?.id, untilTouchable: true,
-      deadline: Date.now() + timeout, signal,
+      loadTimeout, deadline: Date.now() + timeout, signal,
     })
     if (!result.found) return { status: 'error', message: explain(locator, result, timeout, direction) }
     return { ...(await this.settled()), swipes: result.swipes }
@@ -387,13 +410,15 @@ function isLoading(snapshot: Snapshot): boolean {
 }
 
 function explain(locator: Locator, result: SearchResult, limit: number, direction?: SwipeDirection): string {
-  const { swipes, seen, where, others, ranOutOfTime } = result
+  const { swipes, seen, where, others, ranOutOfTime, waitedMs } = result
   if (!where) return `${describe(locator)} is not there, and nothing on this screen can be swiped`
   const how = ranOutOfTime
     ? `Stopped after ${limit / 1000} seconds of swiping ${where}, which had not ended yet`
     : `Swiped ${where} ${direction ?? 'all the way up and down'} until it ended`
   const rest = others.length ? `. Not looked into: ${others.join(', ')}. Use .swipeUntil() on it to do so` : ''
-  return `${describe(locator)} did not turn up. ${how}: ${swipes} swipes, ${seen} different texts${rest}`
+  const wait = waitedMs === undefined || ranOutOfTime ? ''
+    : `. Nothing more loaded within ${(waitedMs / 1000).toFixed(1)} seconds of the end. If it needs longer, set loadTimeout`
+  return `${describe(locator)} did not turn up. ${how}: ${swipes} swipes, ${seen} different texts${wait}${rest}`
 }
 
 function hasFocusedField(nodes: MobileNode[]): boolean {

@@ -17,6 +17,12 @@ describe('Permission alerts', () => {
     cy.mobile.getByText('Notifications are off').should('be.visible')
   })
 
+  it('asks again when the test says so, even if an earlier launch allowed everything', () => {
+    cy.mobile.launchApp()
+    turnOnNotifications('ask')
+    cy.mobile.getByRole('button', { name: 'Allow', exact: true }).should('be.visible')
+  })
+
   // Also shows that an answer from one test does not leak into the next.
   for (const [button, result] of [['Allow', 'on'], ['Don’t allow', 'off']]) {
     it(`shows the alert when asked to, and can answer "${button}"`, () => {

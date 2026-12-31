@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type {
-  Bounds, HideKey, LaunchOptions, MobileDriver, ObserveOptions, Orientation, Snapshot, SpecialKey,
+  Bounds, HideKey, LaunchOptions, MobileDriver, ObserveOptions, Orientation, Snapshot, SpecialKey, Traffic,
 } from '../driver/types'
 import { Adb, findSdk, shellQuote } from './adb'
 import { resolveDevice, type DeviceChoice } from './emulator'
@@ -17,6 +17,8 @@ const LAUNCH_STILL_MS = 250
 const ANIMATION_SETTINGS = ['global window_animation_scale', 'global transition_animation_scale', 'global animator_duration_scale']
 const ROTATION_SETTINGS = ['system accelerometer_rotation', 'system user_rotation']
 const ROTATE_TIMEOUT = 1_500
+/** Below this are Android's own parts, which share a user id. */
+const FIRST_APP_UID = 10_000
 const HIDE_KEY_CODES: Record<HideKey, number> = { back: 4, enter: 66, escape: 111 }
 const KEY_CODES = { enter: 66, backspace: 67, del: 112 }
 
@@ -33,6 +35,9 @@ export class AndroidDriver implements MobileDriver {
   private helper!: Helper
   private readonly reads = new Set<Promise<unknown>>()
   private closing?: Promise<void>
+  /** The app that takes input, as of the last look. */
+  private front?: string
+  private readonly uids = new Map<string, string>()
 
   constructor(private readonly options: AndroidOptions = {}) {}
 
@@ -73,6 +78,9 @@ export class AndroidDriver implements MobileDriver {
     const raw = await read.finally(() => this.reads.delete(read))
     const [width, height, density] = raw.screen
     const windows = [...raw.windows].sort((a, b) => a.layer - b.layer)
+    // While a screen opens, none may have focus yet, or none may be there at all.
+    const front = windows.find((window) => window.focused) ?? windows.filter((window) => window.root).pop()
+    this.front = front?.root?.package ?? this.front
     return {
       hash: raw.hash,
       image: raw.image,
@@ -96,6 +104,7 @@ export class AndroidDriver implements MobileDriver {
 
   async installApp(path: string): Promise<void> {
     if (!path.toLowerCase().endsWith('.apk')) throw new Error(`Only .apk files can be installed, not ${path}`)
+    this.uids.clear()
     await this.withoutReading(() => this.adb.run(['install', '-r', '-t', path], INSTALL_TIMEOUT))
   }
 
@@ -104,7 +113,9 @@ export class AndroidDriver implements MobileDriver {
     await this.withoutReading(() => this.adb.run(['uninstall', appId], INSTALL_TIMEOUT))
   }
 
-  async launchApp(appId: string, { clearState, permissions = 'allow' }: LaunchOptions = {}): Promise<void> {
+  async launchApp(
+    appId: string, { clearState, permissions = 'allow', askAgain }: LaunchOptions & { askAgain?: boolean } = {},
+  ): Promise<void> {
     const id = shellQuote(appId)
     const resolved = await this.adb.shell(
       `cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${id}`)
@@ -113,7 +124,7 @@ export class AndroidDriver implements MobileDriver {
       throw new Error(`"${appId}" is not installed on the device, or has no launcher screen`)
     }
     await this.withoutReading(() => this.adb.shell(clearState ? `pm clear ${id}` : `am force-stop ${id}`))
-    const commands = permissionCommands(appId, await this.adb.shell(`dumpsys package ${id}`), permissions, !!clearState)
+    const commands = permissionCommands(appId, await this.adb.shell(`dumpsys package ${id}`), permissions, !!askAgain)
     if (commands.length) await this.adb.shell(commands.join('; '))
     await this.start(activity)
     await this.waitUntilLaunched(appId, activity)
@@ -171,6 +182,10 @@ export class AndroidDriver implements MobileDriver {
     await this.helper.call('tap', { x: Math.round(x), y: Math.round(y), holdMs })
   }
 
+  async doubleTap(x: number, y: number): Promise<void> {
+    await this.helper.call('doubleTap', { x: Math.round(x), y: Math.round(y) })
+  }
+
   async swipe([x1, y1]: [number, number], [x2, y2]: [number, number], durationMs = 300): Promise<void> {
     const points = { x1, y1, x2, y2 }
     const rounded = Object.fromEntries(Object.entries(points).map(([name, value]) => [name, Math.round(value)]))
@@ -179,6 +194,24 @@ export class AndroidDriver implements MobileDriver {
 
   async reveal(id: string): Promise<boolean> {
     return this.helper.call<boolean>('reveal', { node: id })
+  }
+
+  /** Android counts this per app. Older versions may not show it. */
+  async traffic(app = this.front): Promise<Traffic | undefined> {
+    if (!app) return undefined
+    let uid = this.uids.get(app)
+    if (!uid) {
+      const list = await this.adb.shell(`pm list packages -U ${shellQuote(app)}`)
+      uid = list.split('\n').map((line) => /^package:(\S+) uid:(\d+)/.exec(line)).find((match) => match?.[1] === app)?.[2]
+      if (!uid) return undefined
+      this.uids.set(app, uid)
+    }
+    if (Number(uid) < FIRST_APP_UID) return undefined // Counts everything the system does, not just this app.
+    const table = await this.adb.shell("dumpsys netstats | sed -n '/mAppUidStatsMap:$/,/mStatsMapA:$/p'")
+    if (!table) return undefined
+    const row = table.split('\n').map((line) => line.trim().split(/\s+/)).find(([id]) => id === uid)
+    const [receivedBytes, receivedPackets, sentBytes, sentPackets] = (row?.slice(1) ?? [0, 0, 0, 0]).map(Number)
+    return { appId: app, sentBytes, sentPackets, receivedBytes, receivedPackets }
   }
 
   async typeText(text: string): Promise<void> {

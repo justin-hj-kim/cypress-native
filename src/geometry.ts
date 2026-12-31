@@ -6,8 +6,11 @@ export type Point = [number, number]
 /** From a window's root down to the element itself. */
 export type Path = MobileNode[]
 
-/** Swipes that start at the very edge belong to the system: notifications, home, back. */
-const EDGE = { x: 0.08, y: 0.05 }
+/**
+ * Swipes that start at the very edge belong to the system: notifications, home, back. In dp, since those areas are as
+ * wide on a small or turned screen as on a large one.
+ */
+const EDGE = { x: 36, y: 48 }
 /** Where to try a swipe across the element, best first. */
 const LANES = [0.5, 0.3, 0.7, 0.12, 0.88]
 const SAMPLES = 48
@@ -96,15 +99,41 @@ export function coverAt(snapshot: Snapshot, path: Path, point: Point): MobileNod
   return isInFront ? last(top) : undefined
 }
 
-/** Somewhere an element can still be touched when its middle is covered. */
-export function uncoveredPoint(snapshot: Snapshot, path: Path): Point | undefined {
+/**
+ * True if something else is at that point, and the platform does not say which of the two is in front. Web content
+ * does not, so there a fixed header looks the same as the rows that slide under it.
+ */
+export function mayBeCovered(snapshot: Snapshot, path: Path, point: Point): boolean {
+  return overlaps(snapshot, path).some((bounds) => contains(bounds, point))
+}
+
+/** Where everything is that could be in front of `path` or behind it. */
+function overlaps({ roots }: Snapshot, path: Path): Bounds[] {
+  const found: Bounds[] = []
+  const root = roots.find((node) => node.id === path[0].id)
+  if (!root) return found
+  const size = ([, , width, height]: Bounds) => width * height
+  for (const other of paths([root])) {
+    const node = last(other)
+    if (!node.visible) continue
+    // A bar can be a plain box, but so can the frame around the whole page.
+    if (!takesTouches(node) && size(node.bounds) >= FILLS * size(root.bounds)) continue
+    const fork = other.findIndex((above, i) => above.id !== path[i]?.id)
+    if (fork > 0 && fork < path.length && other[fork].layer === undefined && path[fork].layer === undefined) found.push(node.bounds)
+  }
+  return found
+}
+
+/** Somewhere an element can still be touched when its middle is, or may be, covered. */
+export function uncoveredPoint(snapshot: Snapshot, path: Path, isSure = false): Point | undefined {
   const bounds = last(path).visible ? visibleBounds(path, snapshot) : undefined
   if (!bounds) return undefined
   const [x, y, width, height] = bounds
   for (const across of [0.5, 0.25, 0.75, 0.1, 0.9]) {
     for (const down of [0.5, 0.25, 0.75, 0.1, 0.9]) {
       const point: Point = [x + width * across, y + height * down]
-      if (!(snapshot.keyboard && contains(snapshot.keyboard, point)) && !coverAt(snapshot, path, point)) return point
+      if ((snapshot.keyboard && contains(snapshot.keyboard, point)) || coverAt(snapshot, path, point)) continue
+      if (!isSure || !mayBeCovered(snapshot, path, point)) return point
     }
   }
   return undefined
@@ -120,21 +149,22 @@ export interface Lane {
 
 /**
  * Where to swipe an element (or the screen): the longest stretch with nothing in front of it, starting on a spot
- * that no list or slider inside it would take for itself. Undefined if it is covered completely.
+ * that no list or slider inside it would take for itself, and where nothing may be in front. Undefined if it is covered completely.
  */
 export function findLane(snapshot: Snapshot, direction: SwipeDirection, path?: Path): Lane | undefined {
-  const { width, height } = snapshot.screen
+  const { width, height, scale } = snapshot.screen
   const vertical = isVertical(direction)
-  const within: Bounds = vertical
-    ? [0, height * EDGE.y, width, height * (1 - 2 * EDGE.y)] : [width * EDGE.x, 0, width * (1 - 2 * EDGE.x), height]
+  const edge = (vertical ? EDGE.y : EDGE.x) * scale
+  const within: Bounds = vertical ? [0, edge, width, height - 2 * edge] : [edge, 0, width - 2 * edge, height]
   const bounds = intersect(within, (path && visibleBounds(path, snapshot)) ?? [0, 0, path ? 0 : width, path ? 0 : height])
   if (!bounds) return undefined
   const [x, y, w, h] = bounds
   const step = (vertical ? h : w) / SAMPLES
+  const unsure = path ? overlaps(snapshot, path) : []
   let best: (Lane & { score: number }) | undefined
   for (const lane of LANES) {
     const at = (i: number): Point => (vertical ? [x + w * lane, y + step * (i + 0.5)] : [x + step * (i + 0.5), y + h * lane])
-    const grades = Array.from({ length: SAMPLES }, (_, i) => gradeStart(snapshot, vertical, at(i), path))
+    const grades = Array.from({ length: SAMPLES }, (_, i) => gradeStart(snapshot, vertical, at(i), unsure, path))
     let first = 0
     for (let i = 0; i <= SAMPLES; i++) {
       if (i < SAMPLES && grades[i] !== 'covered') continue
@@ -154,9 +184,10 @@ export function findLane(snapshot: Snapshot, direction: SwipeDirection, path?: P
   return best
 }
 
-function gradeStart(snapshot: Snapshot, vertical: boolean, point: Point, path?: Path): 'free' | 'taken' | 'covered' {
+function gradeStart(snapshot: Snapshot, vertical: boolean, point: Point, unsure: Bounds[], path?: Path): 'free' | 'taken' | 'covered' {
   if (snapshot.keyboard && contains(snapshot.keyboard, point)) return 'covered'
   if (path && coverAt(snapshot, path, point)) return 'covered'
+  if (unsure.some((bounds) => contains(bounds, point))) return 'taken'
   const inside = topAt(snapshot, point)?.slice(path?.length ?? 0) ?? []
   const isTaken = inside.some((node) => node.role === 'slider' || node.swipes?.some((way) => isVertical(way) === vertical))
   return path && isTaken ? 'taken' : 'free'

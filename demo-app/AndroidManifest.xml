@@ -3,7 +3,9 @@
     android:versionCode="1" android:versionName="1.0">
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-  <application android:label="Cypress Native Demo" android:theme="@style/App" android:debuggable="true">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <application android:label="Cypress Native Demo" android:theme="@style/App" android:debuggable="true"
+      android:usesCleartextTraffic="true">
     <activity android:name=".LoginActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
@@ -16,7 +18,18 @@
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.BROWSABLE" />
-        <data android:scheme="cypress-native-demo" />
+        <data android:scheme="cypress-native-demo" android:host="page" />
+        <data android:scheme="cypress-native-demo" android:host="feed" />
+      </intent-filter>
+    </activity>
+    <activity android:name=".ExtrasActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="cypress-native-demo" android:host="web" />
+        <data android:scheme="cypress-native-demo" android:host="panes" />
+        <data android:scheme="cypress-native-demo" android:host="floating" />
       </intent-filter>
     </activity>
   </application>

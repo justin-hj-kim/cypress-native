@@ -32,6 +32,9 @@ import java.util.function.Predicate;
 /** Reads the screen and injects input through Android's UiAutomation. */
 final class Device {
     private static final int QUIET_MS = 80;
+    private static final int TAP_MS = 30;
+    /** Android takes two taps for one gesture when 40 to 300 ms lie between them. */
+    private static final int DOUBLE_TAP_GAP_MS = 80;
     private static final int SWIPE_STEP_MS = 8;
     private static final int SWIPE_REST_MS = 60;
     /** A little more than the 8 dp a finger may wander during a tap. */
@@ -64,6 +67,7 @@ final class Device {
         switch (op) {
             case "observe": return observe(args);
             case "tap": return tap(args.getInt("x"), args.getInt("y"), args.optInt("holdMs", 0));
+            case "doubleTap": return doubleTap(args.getInt("x"), args.getInt("y"));
             case "swipe": return swipe(args);
             case "type": return type(args.getString("text"));
             case "setText": return setFocusedText(args.getString("text"));
@@ -221,9 +225,19 @@ final class Device {
     private boolean tap(int x, int y, int holdMs) {
         long down = SystemClock.uptimeMillis();
         touch(MotionEvent.ACTION_DOWN, down, x, y);
-        SystemClock.sleep(Math.max(holdMs, 30));
+        SystemClock.sleep(Math.max(holdMs, TAP_MS));
         touch(MotionEvent.ACTION_UP, down, x, y);
         return true;
+    }
+
+    private boolean doubleTap(int x, int y) {
+        long down = SystemClock.uptimeMillis();
+        // Waiting for the app to handle the first tap could take longer than the two may be apart.
+        touch(MotionEvent.ACTION_DOWN, down, x, y, false);
+        SystemClock.sleep(TAP_MS);
+        touch(MotionEvent.ACTION_UP, down, x, y, false);
+        SystemClock.sleep(DOUBLE_TAP_GAP_MS);
+        return tap(x, y, 0);
     }
 
     /**
@@ -280,14 +294,32 @@ final class Device {
     /**
      * Back closes the keyboard and nothing else, but only while the keyboard is showing. Otherwise it leaves the
      * screen, so check right before pressing it. Escape is no alternative: it reaches the app, and web content
-     * takes it as "go back". Enter submits forms. A test can still ask for them, for apps that handle Back themselves.
+     * takes it as "go back". A test can still ask for it, for apps that handle Back themselves.
      */
     private boolean hideKeyboard(int code) {
         for (AccessibilityWindowInfo window : ui.getWindows()) {
             if (window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
-                return code == KeyEvent.KEYCODE_BACK
-                        ? ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) : key(code);
+                if (code == KeyEvent.KEYCODE_BACK) return ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+                return code == KeyEvent.KEYCODE_ENTER && tapActionKey(window.getRoot()) || key(code);
             }
+        }
+        return false;
+    }
+
+    /**
+     * Taps Done, Next or Search on the on-screen keyboard. The Enter key of a real keyboard submits too, but leaves the
+     * keyboard open. False for keyboards that do not name their keys as Google's does.
+     */
+    private boolean tapActionKey(AccessibilityNodeInfo node) {
+        if (node == null) return false;
+        String id = node.getViewIdResourceName();
+        if (id != null && id.endsWith("key_pos_ime_action")) {
+            Rect bounds = new Rect();
+            node.getBoundsInScreen(bounds);
+            return !bounds.isEmpty() && tap(bounds.centerX(), bounds.centerY(), 0);
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (tapActionKey(node.getChild(i))) return true;
         }
         return false;
     }

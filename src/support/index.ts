@@ -13,6 +13,8 @@ type Timeout = { timeout?: number }
 type FindOptions = Timeout & { autoSwipe?: boolean }
 /** force: true touches the element even if something covers it. */
 type ActOptions = Timeout & { autoSwipe?: boolean; force?: boolean }
+/** loadTimeout: how long the end of the list may take to load more, in milliseconds. */
+type SwipeUntilOptions = Timeout & { loadTimeout?: number }
 type SwipeOptions = { distance?: number; durationMs?: number }
 /** The element to swipe to, described like the cy.mobile.getBy commands do. */
 export type SwipeTarget = { exact?: boolean } &
@@ -25,7 +27,9 @@ export interface MobileCommands {
   launchApp(options: LaunchOptions): Cypress.Chainable<void>
   /** Installs an .apk file, or updates the app and keeps its data. The path is relative to the project. */
   installApp(path: string): Cypress.Chainable<void>
+  /** Removes the app, or the one set as "appId" in the plugin options. Never just whichever app is showing. */
   uninstallApp(appId?: string): Cypress.Chainable<void>
+  /** Closes the app, or the one set as "appId" in the plugin options. Never just whichever app is showing. */
   terminateApp(appId?: string): Cypress.Chainable<void>
   /** Opens a link or deep link on the device. */
   openUrl(url: string): Cypress.Chainable<void>
@@ -41,7 +45,7 @@ export interface MobileCommands {
    */
   swipe(direction: SwipeDirection, options?: SwipeOptions): Cypress.Chainable<void>
   /** Swipes the main list or page until the element can be touched, or the list ends. Yields the element. */
-  swipeUntil(direction: SwipeDirection, target: SwipeTarget, options?: Timeout): Element
+  swipeUntil(direction: SwipeDirection, target: SwipeTarget, options?: SwipeUntilOptions): Element
   /** Turns the device. Each test starts in portrait again. */
   rotate(orientation: Orientation): Cypress.Chainable<void>
   back(): Cypress.Chainable<void>
@@ -59,18 +63,20 @@ declare global {
       mobile: MobileCommands
       /** Taps an element on the device. .click() does the same. */
       tap(options?: ActOptions): Chainable<JQuery<HTMLElement>>
+      /** Two quick taps on the same spot, for example to like or zoom a photo. .dblclick() does the same. */
+      doubleTap(options?: ActOptions): Chainable<JQuery<HTMLElement>>
       longPress(options?: ActOptions & { durationMs?: number }): Chainable<JQuery<HTMLElement>>
       /** Swipes across this element, for example a row of cards ("left") or a list inside a page. */
       swipe(direction: SwipeDirection, options?: ActOptions & SwipeOptions): Chainable<JQuery<HTMLElement>>
       /** Swipes this list until the element inside it can be touched, or the list ends. Yields that element. */
-      swipeUntil(direction: SwipeDirection, target: SwipeTarget, options?: Timeout): Chainable<JQuery<HTMLElement>>
+      swipeUntil(direction: SwipeDirection, target: SwipeTarget, options?: SwipeUntilOptions): Chainable<JQuery<HTMLElement>>
       /** Copies all of the element's text to the device's clipboard. */
       copy(options?: { timeout?: number }): Chainable<JQuery<HTMLElement>>
       /** Pastes the device's clipboard into a text field, after what it already holds. */
       paste(options?: { timeout?: number }): Chainable<JQuery<HTMLElement>>
       mobileFind(locator: unknown, options?: { timeout?: number }): Chainable<JQuery<HTMLElement>>
       mobileSeek(locator: unknown, options?: FindOptions): Chainable<void>
-      mobileSwipeUntil($within: unknown, direction: SwipeDirection, locator: unknown, options?: Timeout): Chainable<void>
+      mobileSwipeUntil($within: unknown, direction: SwipeDirection, locator: unknown, options?: SwipeUntilOptions): Chainable<void>
       mobileRequest(name: string, message: string, request: unknown): Chainable<void>
     }
   }
@@ -157,7 +163,7 @@ Cypress.Commands.add('mobileSeek', (value: unknown, { timeout = Cypress.config('
 })
 
 Cypress.Commands.add('mobileSwipeUntil', (
-  $within: unknown, direction: SwipeDirection, value: unknown, { timeout = SWIPE_UNTIL_TIMEOUT }: Timeout = {},
+  $within: unknown, direction: SwipeDirection, value: unknown, { timeout = SWIPE_UNTIL_TIMEOUT, loadTimeout }: SwipeUntilOptions = {},
 ) => {
   const locator = value as Locator
   const stack = invocationStack()
@@ -168,7 +174,7 @@ Cypress.Commands.add('mobileSwipeUntil', (
   if ($list && $list.length !== 1) throw failure(`cy.swipeUntil() needs exactly one list, but got ${$list.length}.`, log, stack)
   const run = async (): Promise<void> => {
     const within = $list && targetOf(nodeOf($list[0])!)
-    const response = await send({ op: 'swipeUntil', within, direction, locator, timeout })
+    const response = await send({ op: 'swipeUntil', within, direction, locator, timeout, loadTimeout })
     if (response.status === 'error') throw failure(response.message, log, stack)
     if (response.status === 'gone') throw failure('cy.swipeUntil() lost the list: it is no longer on the screen.', log, stack)
     startPolling()
@@ -187,7 +193,7 @@ function toLocator(target: SwipeTarget): Locator {
   throw misuse("swipeUntil() needs an element to look for, such as { text: 'Order 30' } or { testId: 'order-30' }.")
 }
 
-function swipeUntil($within: unknown, direction: SwipeDirection, target: SwipeTarget, options?: Timeout): Element {
+function swipeUntil($within: unknown, direction: SwipeDirection, target: SwipeTarget, options?: SwipeUntilOptions): Element {
   const locator = toLocator(target ?? {})
   cy.mobileSwipeUntil($within, direction, locator, options)
   return cy.mobileFind(locator)
@@ -278,6 +284,9 @@ function requireMirrored($subject: unknown, name: string): Located {
 Cypress.Commands.add('tap', { prevSubject: true }, ($subject, options) =>
   act(requireMirrored($subject, 'tap'), 'tap', '', { kind: 'tap' }, options))
 
+Cypress.Commands.add('doubleTap', { prevSubject: true }, ($subject, options) =>
+  act(requireMirrored($subject, 'doubleTap'), 'doubleTap', '', { kind: 'doubleTap' }, options))
+
 Cypress.Commands.add('longPress', { prevSubject: true }, ($subject, { durationMs = 800, ...options } = {}) =>
   act(requireMirrored($subject, 'longPress'), 'longPress', '', { kind: 'longPress', durationMs }, options))
 
@@ -300,6 +309,11 @@ const overwrite = Cypress.Commands.overwrite as unknown as (
 overwrite('click', (original, $subject, ...args) => {
   if (!isMirrored($subject)) return original($subject, ...args)
   return act($subject, 'click', '', { kind: 'tap' }, args.find((arg) => typeof arg === 'object'))
+})
+
+overwrite('dblclick', (original, $subject, ...args) => {
+  if (!isMirrored($subject)) return original($subject, ...args)
+  return act($subject, 'dblclick', '', { kind: 'doubleTap' }, args.find((arg) => typeof arg === 'object'))
 })
 
 overwrite('type', (original, $subject, text: string, options: Timeout & { parseSpecialCharSequences?: boolean } = {}) => {
@@ -327,7 +341,7 @@ const INSTEAD: Record<string, string> = {
   scrollIntoView: ' Actions swipe to the element by themselves. To swipe further, use .swipe() or .swipeUntil().',
   scrollTo: ' Use .swipe() or .swipeUntil().',
 }
-for (const name of ['dblclick', 'rightclick', 'trigger', 'select', 'selectFile', 'focus', 'blur', 'submit', 'scrollIntoView', 'scrollTo']) {
+for (const name of ['rightclick', 'trigger', 'select', 'selectFile', 'focus', 'blur', 'submit', 'scrollIntoView', 'scrollTo']) {
   overwrite(name, (original, $subject, ...args) => {
     if (!isMirrored($subject)) return original($subject, ...args)
     throw misuse(`cy.${name}() is not supported on device elements yet.${INSTEAD[name] ?? ''}`)

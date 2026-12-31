@@ -47,6 +47,9 @@ export interface Snapshot {
   image?: string
 }
 
+/** What an app has sent and received so far. */
+export interface Traffic { appId: string; sentBytes: number; sentPackets: number; receivedBytes: number; receivedPackets: number }
+
 export interface ObserveOptions {
   since?: string
   image?: boolean
@@ -88,16 +91,21 @@ export interface MobileDriver {
   disconnect(): Promise<void>
   observe(options?: ObserveOptions): Promise<Snapshot>
   installApp(path: string): Promise<void>
-  launchApp(appId: string, options?: LaunchOptions): Promise<void>
+  /** `askAgain` takes back answers from earlier launches, for permissions that should be asked about. */
+  launchApp(appId: string, options?: LaunchOptions & { askAgain?: boolean }): Promise<void>
   /** Does nothing if the app is not installed. */
   uninstallApp(appId: string): Promise<void>
   terminateApp(appId: string): Promise<void>
   openUrl(url: string): Promise<void>
   tap(x: number, y: number, holdMs?: number): Promise<void>
+  /** Two taps, close enough together for the app to take them for one gesture. */
+  doubleTap(x: number, y: number): Promise<void>
   /** Must leave the content where the finger lets go, without flying on. */
   swipe(from: [number, number], to: [number, number], durationMs?: number): Promise<void>
   /** Moves an off-screen element onto the screen, without a finger. False if the platform or the app cannot. */
   reveal(id: string): Promise<boolean>
+  /** Network traffic of an app, or of the one in front. Leave out where the platform does not tell. */
+  traffic?(appId?: string): Promise<Traffic | undefined>
   /** Types into the focused field, after whatever it already holds. */
   typeText(text: string): Promise<void>
   /** Replaces the focused field's text. */
@@ -107,7 +115,10 @@ export interface MobileDriver {
   copyText(id: string): Promise<void>
   /** Pastes into the focused field, at the cursor. */
   paste(): Promise<void>
-  /** Hides the keyboard if it is showing. Without a key, it must not submit the form or leave the screen. */
+  /**
+   * Hides the keyboard if it is showing. Without a key, it must not submit the form or leave the screen. "enter" is the
+   * key on the on-screen keyboard, which can say Done, Next or Search.
+   */
   hideKeyboard(key?: HideKey): Promise<void>
   rotate(orientation: Orientation): Promise<void>
   back(): Promise<void>

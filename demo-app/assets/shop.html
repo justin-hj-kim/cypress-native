@@ -1,0 +1,26 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width">
+<style>
+  body { margin: 0; padding: 64px 0 88px; font: 16px sans-serif }
+  header, footer { position: fixed; z-index: 1; left: 0; right: 0; background: #4b55eb; color: #fff; padding: 0 16px; box-sizing: border-box }
+  header { top: 0; height: 64px; line-height: 64px } footer { bottom: 0; height: 88px; line-height: 88px }
+  h2 { position: sticky; top: 64px; margin: 0; padding: 12px 16px; background: #eee; font-size: 16px }
+  .inner main { position: absolute; inset: 0; overflow: auto; padding: 64px 0 88px } .inner h2 { top: 0 }
+  button { font: inherit } main button { display: block; width: 100%; height: 72px }
+</style>
+<header><button id="menu">Menu</button> Web shop</header>
+<main></main>
+<footer><span id="status" role="status">Nothing tapped</span></footer>
+<script>
+  // ?inner: the rows move in a box of their own, so a finger on the header or footer moves nothing.
+  if (location.search === '?inner') document.body.className = 'inner'
+  const main = document.querySelector('main')
+  for (let i = 1; i <= 30; i++) {
+    if (i % 10 === 1) main.append(Object.assign(document.createElement('h2'), { textContent: `Section ${(i + 9) / 10}` }))
+    main.append(Object.assign(document.createElement('button'), { textContent: `Item ${i}` }))
+  }
+  document.onclick = ({ target }) => {
+    const name = target.closest('button')?.textContent ?? target.closest('header, footer, h2')?.tagName.toLowerCase()
+    if (name) document.querySelector('#status').textContent = `Tapped ${name}`
+  }
+</script>
