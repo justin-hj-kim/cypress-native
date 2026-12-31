@@ -1,8 +1,11 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Bounds, MobileDriver, MobileNode, ObserveOptions, Permissions, Snapshot } from './driver/types'
-import type { ElementAction, Request, Response, SwipeDirection, Target } from './protocol'
+import type { HideKey, MobileDriver, MobileNode, ObserveOptions, Orientation, Permissions, Snapshot, SwipeDirection } from './driver/types'
+import { center, contains, coverAt, last, mainSwipeable, paths, pathTo, uncoveredPoint, visibleBounds, type Path, type Point } from './geometry'
+import { describe, matches, type Locator } from './locator'
+import type { Request, Response, Target } from './protocol'
+import { isInView, MAX_NUDGES, nameOf, Swiper, type SearchResult } from './swiper'
 
 const POLL_MS = 40
 const FOCUS_RETRY_MS = 700
@@ -15,6 +18,12 @@ const KEYBOARD_MS = 1_500
 const STILL_MS = 400
 /** How long to let the screen settle after an action. Endless animations just use all of it. */
 const SETTLE_MS = 1_000
+/**
+ * How long an element has to be missing from a screen that does not change before swiping for it. Something that is
+ * still loading should not make the page move.
+ */
+const QUIET_MS = 1_000
+const SEARCH_MS = 20_000
 
 export interface SessionOptions {
   driver: MobileDriver
@@ -23,6 +32,8 @@ export interface SessionOptions {
   /** Installed once, before the first launch. */
   apk?: string
   permissions?: Permissions
+  autoSwipe?: boolean | { timeout: number }
+  hideKeyboardKey?: HideKey
   projectRoot: string
   screenshotsFolder: string
 }
@@ -33,9 +44,14 @@ export class Session {
   private installed = false
   /** Where each element is and since when. Every look at the screen counts, so most taps need no extra wait. */
   private positions = new Map<string, { bounds: string; since: number }>()
+  private rotated = false
   private isolated = { test: '', apps: new Set<string>() }
 
-  constructor(private readonly options: SessionOptions) {}
+  private readonly swiper: Swiper
+
+  constructor(private readonly options: SessionOptions) {
+    this.swiper = new Swiper(options.driver, (how) => this.observe(how))
+  }
 
   private queue: Promise<unknown> = Promise.resolve()
 
@@ -96,7 +112,13 @@ export class Session {
       case 'observe':
         return { status: 'ok', snapshot: await this.observe({ ...request, image: true }) }
       case 'act':
-        return this.act(request.target, request.action, request.timeout, signal)
+        return this.act(request, signal)
+      case 'find':
+        return this.find(request, signal)
+      case 'search':
+        return this.search(request, signal)
+      case 'swipeUntil':
+        return this.swipeUntil(request, signal)
       case 'launchApp': {
         const appId = this.appId(request.appId)
         if (this.options.apk && !this.installed) {
@@ -105,6 +127,7 @@ export class Session {
           this.installed = true
         }
         const isFirst = this.startsClean(appId, request.isolate)
+        if (isFirst && this.rotated) await this.rotate('portrait')
         const clearState = request.options?.clearState ?? isFirst
         await driver.launchApp(appId, { permissions: this.options.permissions, ...request.options, clearState })
         return { ...(await this.settled()), cleared: clearState }
@@ -112,18 +135,24 @@ export class Session {
       case 'installApp':
         await driver.installApp(resolve(this.options.projectRoot, request.path))
         return this.settled()
+      case 'uninstallApp': {
+        const appId = this.appId(request.appId)
+        await driver.uninstallApp(appId)
+        if (appId === this.options.appId) this.installed = false // The next launch installs "apk" again.
+        return this.settled()
+      }
       case 'terminateApp':
         await driver.terminateApp(this.appId(request.appId))
         return this.settled()
       case 'openUrl':
         await driver.openUrl(request.url)
         return this.settled()
-      case 'swipe': {
-        const { screen } = await driver.observe()
-        const [from, to] = swipePath(screen.width, screen.height, request.direction, request.distance)
-        await driver.swipe(from, to, request.durationMs)
+      case 'swipe':
+        await this.swiper.swipe(request.direction, request.distance, request.durationMs)
         return this.settled()
-      }
+      case 'rotate':
+        await this.rotate(request.orientation)
+        return this.settled()
       case 'back':
         await driver.back()
         return this.settled()
@@ -131,11 +160,16 @@ export class Session {
         await driver.home()
         return this.settled()
       case 'hideKeyboard':
-        await this.hideKeyboard()
+        await this.hideKeyboard(request.key ?? this.options.hideKeyboardKey)
         return this.settled()
       case 'screenshot':
         return { ...(await this.settled()), path: await this.saveScreenshot(request.name) }
     }
+  }
+
+  private async rotate(orientation: Orientation): Promise<void> {
+    await this.options.driver.rotate(orientation)
+    this.rotated = orientation === 'landscape'
   }
 
   private appId(requested?: string): string {
@@ -149,19 +183,23 @@ export class Session {
   }
 
   private async act(
-    target: Target, action: ElementAction, timeout: number, signal?: AbortSignal,
+    request: Request & { op: 'act' }, signal?: AbortSignal,
   ): Promise<Response> {
     const { driver } = this.options
-    const deadline = Date.now() + timeout
-    const ready = await this.waitUntilReady(target, deadline, signal)
+    const { action } = request
+    const deadline = Date.now() + request.timeout
+    const ready = await this.waitUntilReady(request, deadline, signal)
     if ('status' in ready) return ready
     const { point, node } = ready
 
     if (action.kind === 'tap') await driver.tap(...point)
     if (action.kind === 'longPress') await driver.tap(...point, action.durationMs)
-    if (action.kind === 'type' || action.kind === 'clear') {
-      if (!node.focused) await this.focus(target, point, deadline)
+    if (action.kind === 'swipe') await this.swiper.swipe(action.direction, action.distance, action.durationMs, node.id)
+    if (action.kind === 'copy') await driver.copyText(node.id)
+    if (action.kind === 'type' || action.kind === 'clear' || action.kind === 'paste') {
+      if (!node.focused) await this.focus(request, point, deadline)
       if (action.kind === 'clear') await driver.setText('')
+      else if (action.kind === 'paste') await driver.paste()
       else {
         for (const key of action.keys) {
           if ('text' in key) await driver.typeText(key.text)
@@ -172,37 +210,135 @@ export class Session {
     return { ...(await this.settled()), point }
   }
 
-  /** Waits until the element is visible, enabled, still, and not under the keyboard. */
-  private async waitUntilReady(target: Target, deadline: number, signal?: AbortSignal):
-  Promise<{ point: [number, number]; node: MobileNode } | (Response & { status: 'gone' | 'error' })> {
-    let problem = ''
+  /** Waits until the element is enabled, still and touchable, and swipes it into view if it is not. */
+  private async waitUntilReady(
+    { target, action, force, autoSwipe }: Request & { op: 'act' }, deadline: number, signal?: AbortSignal,
+  ): Promise<{ point: Point; node: MobileNode } | (Response & { status: 'gone' | 'error' })> {
+    const canSwipe = this.searchMs > 0 && autoSwipe !== false
+    const tried = {}
     for (;;) {
       const snapshot = await this.observe()
       signal?.throwIfAborted()
-      const node = findById(snapshot.roots, target.id)
-      if (!node || !isSame(node, target)) return { status: 'gone', snapshot }
-      const point = visibleCenter(node.bounds, snapshot)
-      if (!node.visible || !point) problem = 'it is not visible on the screen'
-      else if (!node.enabled) problem = 'it is disabled'
-      else if (snapshot.keyboard && contains(snapshot.keyboard, point)) {
-        problem = 'the on-screen keyboard covers it. Call cy.mobile.hideKeyboard() first'
-      } else if (Date.now() - this.positions.get(node.id)!.since < STILL_MS) problem = 'it is still moving'
-      else return { point, node }
-      if (Date.now() >= deadline) return { status: 'error', message: problem }
+      const path = pathTo(snapshot.roots, target.id)
+      if (!path || !isSame(last(path), target)) return { status: 'gone', snapshot }
+      const node = last(path)
+      const isStill = Date.now() - this.positions.get(node.id)!.since >= STILL_MS
+      const { point, problem } = this.touchPoint(snapshot, path, force || action.kind === 'swipe')
+      if (!problem && node.enabled && isStill) return { point, node }
+      const isLate = Date.now() >= deadline
+      if (problem && isStill && canSwipe && !isLate) {
+        if (await this.swiper.bringCloser(snapshot, path, tried)) {
+          await this.observe({ idleTimeout: SETTLE_MS })
+          continue
+        }
+        const elsewhere = uncoveredPoint(snapshot, path)
+        if (elsewhere && node.enabled) return { point: elsewhere, node }
+      }
+      if (isLate) {
+        return { status: 'error', message: problem ?? (node.enabled ? 'it is still moving' : 'it is disabled') }
+      }
       await sleep(POLL_MS)
     }
   }
 
+  /** The middle of what shows of an element, or why it cannot be touched there. */
+  private touchPoint(snapshot: Snapshot, path: Path, force?: boolean): { point: Point; problem?: string } {
+    const bounds = last(path).visible ? visibleBounds(path, snapshot) : undefined
+    if (!bounds) return { point: [0, 0], problem: `it is not visible on the screen${snapshot.keyboard
+      ? '. The keyboard is open and may have pushed it off. Try cy.mobile.hideKeyboard() first' : ''}` }
+    const point = center(bounds)
+    if (force) return { point }
+    if (snapshot.keyboard && contains(snapshot.keyboard, point)) {
+      return { point, problem: 'the on-screen keyboard covers it. Call cy.mobile.hideKeyboard() first' }
+    }
+    const cover = coverAt(snapshot, path, point)
+    return { point, problem: cover && `${nameOf(cover)} covers it. Pass { force: true } to touch that spot anyway` }
+  }
+
+  // ---- Swiping to an element ----
+
+  /** 0 when swiping by itself is turned off. */
+  private get searchMs(): number {
+    const { autoSwipe = true } = this.options
+    if (typeof autoSwipe === 'object') return autoSwipe.timeout
+    return autoSwipe ? SEARCH_MS : 0
+  }
+
+  private async find({ locator, visible, timeout, since }: Request & { op: 'find' }, signal?: AbortSignal): Promise<Response> {
+    const deadline = Date.now() + timeout
+    let hash = ''
+    let quietSince = Date.now()
+    for (;;) {
+      const snapshot = await this.observe({ image: true, since: hash || since })
+      signal?.throwIfAborted()
+      const now = Date.now()
+      if (snapshot.hash !== hash) quietSince = now
+      hash = snapshot.hash
+      if (!this.searchMs || isFound(snapshot, locator, visible) || now >= deadline) return { status: 'ok', snapshot }
+      const isQuiet = now - quietSince >= QUIET_MS && !isLoading(snapshot)
+      const exists = isFound(snapshot, locator, false)
+      if (isQuiet && (exists || mainSwipeable(snapshot, 'up'))) return { status: 'ok', snapshot, next: 'swipe' }
+      await sleep(POLL_MS)
+    }
+  }
+
+  private async search({ locator, timeout }: Request & { op: 'search' }, signal?: AbortSignal): Promise<Response> {
+    const startedAt = Date.now()
+    const result = await this.swiper.search({
+      matches: (node) => matches(node, locator), directions: ['up', 'down'], deadline: startedAt + this.searchMs, signal,
+    })
+    // The test may allow more time than swiping took, for example for a slow server.
+    let isThere = result.found
+    while (!isThere && Date.now() < startedAt + timeout) {
+      isThere = isFound(await this.observe(), locator, false)
+      signal?.throwIfAborted()
+      await sleep(POLL_MS)
+    }
+    if (!isThere) return { status: 'error', message: explain(locator, result, this.searchMs) }
+    await this.bringIntoView(locator, signal)
+    return { ...(await this.settled()), swipes: result.swipes }
+  }
+
+  /** So that it stays there for the assertion or action that follows. */
+  private async bringIntoView(locator: Locator, signal?: AbortSignal): Promise<void> {
+    const tried = {}
+    for (let i = 0; i < MAX_NUDGES; i++) {
+      const snapshot = await this.observe({ idleTimeout: SETTLE_MS })
+      signal?.throwIfAborted()
+      const found = findAll(snapshot, locator)
+      if (!found.length || found.some((path) => isInView(snapshot, path))) return
+      const nearest = found.find((path) => last(path).visible) ?? found[0]
+      if (!await this.swiper.bringCloser(snapshot, nearest, tried)) return
+    }
+  }
+
+  private async swipeUntil(
+    { within, direction, locator, timeout }: Request & { op: 'swipeUntil' }, signal?: AbortSignal,
+  ): Promise<Response> {
+    if (within) {
+      const snapshot = await this.observe()
+      const path = pathTo(snapshot.roots, within.id)
+      if (!path || !isSame(last(path), within)) return { status: 'gone', snapshot }
+    }
+    const result = await this.swiper.search({
+      matches: (node) => matches(node, locator), directions: [direction], within: within?.id, untilTouchable: true,
+      deadline: Date.now() + timeout, signal,
+    })
+    if (!result.found) return { status: 'error', message: explain(locator, result, timeout, direction) }
+    return { ...(await this.settled()), swipes: result.swipes }
+  }
+
   /** Taps the field until it has focus. A tap that lands elsewhere is repeated where the field is now. */
-  private async focus(target: Target, point: [number, number], deadline: number): Promise<void> {
+  private async focus(request: Request & { op: 'act' }, point: Point, deadline: number): Promise<void> {
     for (;;) {
       await this.options.driver.tap(...point)
       const retryAt = Date.now() + FOCUS_RETRY_MS
       while (Date.now() < retryAt) {
-        if (findById((await this.observe()).roots, target.id)?.focused) return
+        const path = pathTo((await this.observe()).roots, request.target.id)
+        if (path && last(path).focused) return
         await sleep(POLL_MS)
       }
-      const ready = await this.waitUntilReady(target, deadline)
+      const ready = await this.waitUntilReady(request, deadline)
       if ('status' in ready || Date.now() >= deadline) {
         throw new Error('it did not take focus when tapped, so it may not be a text field')
       }
@@ -210,7 +346,7 @@ export class Session {
     }
   }
 
-  private async hideKeyboard(): Promise<void> {
+  private async hideKeyboard(key: HideKey = 'back'): Promise<void> {
     const showing = async (wanted: boolean): Promise<boolean> => {
       const deadline = Date.now() + KEYBOARD_MS
       for (;;) {
@@ -222,8 +358,10 @@ export class Session {
       }
     }
     if (!(await showing(true))) return
-    await this.options.driver.back()
-    await showing(false)
+    await this.options.driver.hideKeyboard(key)
+    if (!(await showing(false))) {
+      throw new Error(`the app kept the keyboard open after "${key}". Try another key: { key: 'back' | 'escape' | 'enter' }`)
+    }
   }
 
   private async saveScreenshot(name: string): Promise<string> {
@@ -236,12 +374,26 @@ export class Session {
   }
 }
 
-function findById(nodes: MobileNode[], id: string): MobileNode | undefined {
-  for (const node of nodes) {
-    const found = node.id === id ? node : findById(node.children, id)
-    if (found) return found
-  }
-  return undefined
+function findAll(snapshot: Snapshot, locator: Locator): Path[] {
+  return [...paths(snapshot.roots)].filter((path) => matches(last(path), locator))
+}
+
+function isFound(snapshot: Snapshot, locator: Locator, mustBeVisible: boolean): boolean {
+  return findAll(snapshot, locator).some((path) => !mustBeVisible || last(path).visible)
+}
+
+function isLoading(snapshot: Snapshot): boolean {
+  return [...paths(snapshot.roots)].some((path) => last(path).role === 'progressbar' && last(path).visible)
+}
+
+function explain(locator: Locator, result: SearchResult, limit: number, direction?: SwipeDirection): string {
+  const { swipes, seen, where, others, ranOutOfTime } = result
+  if (!where) return `${describe(locator)} is not there, and nothing on this screen can be swiped`
+  const how = ranOutOfTime
+    ? `Stopped after ${limit / 1000} seconds of swiping ${where}, which had not ended yet`
+    : `Swiped ${where} ${direction ?? 'all the way up and down'} until it ended`
+  const rest = others.length ? `. Not looked into: ${others.join(', ')}. Use .swipeUntil() on it to do so` : ''
+  return `${describe(locator)} did not turn up. ${how}: ${swipes} swipes, ${seen} different texts${rest}`
 }
 
 function hasFocusedField(nodes: MobileNode[]): boolean {
@@ -252,27 +404,4 @@ function hasFocusedField(nodes: MobileNode[]): boolean {
 function isSame(node: MobileNode, target: Target): boolean {
   if (node.testId !== target.testId) return false
   return target.editable || (node.text === target.text && node.label === target.label)
-}
-
-function visibleCenter([x, y, width, height]: Bounds, { screen }: Snapshot): [number, number] | undefined {
-  const left = Math.max(x, 0), right = Math.min(x + width, screen.width)
-  const top = Math.max(y, 0), bottom = Math.min(y + height, screen.height)
-  return right > left && bottom > top ? [(left + right) / 2, (top + bottom) / 2] : undefined
-}
-
-function contains([x, y, width, height]: Bounds, [px, py]: [number, number]): boolean {
-  return px >= x && px < x + width && py >= y && py < y + height
-}
-
-/** Swipes through the middle of the screen, staying clear of the system gesture areas at its edges. */
-export function swipePath(width: number, height: number, direction: SwipeDirection, distance: number):
-[[number, number], [number, number]] {
-  const x = width / 2, y = height / 2
-  const dx = (width * 0.8 * distance) / 2, dy = (height * 0.7 * distance) / 2
-  switch (direction) {
-    case 'up': return [[x, y + dy], [x, y - dy]]
-    case 'down': return [[x, y - dy], [x, y + dy]]
-    case 'left': return [[x + dx, y], [x - dx, y]]
-    case 'right': return [[x - dx, y], [x + dx, y]]
-  }
 }

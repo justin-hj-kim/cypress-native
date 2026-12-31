@@ -29,6 +29,38 @@ describe('Device commands', () => {
     cy.mobile.getByTestId('email').should('not.exist')
   })
 
+  it('hiding the keyboard does nothing when there is none', () => {
+    cy.mobile.hideKeyboard()
+    cy.mobile.getByTestId('email').should('be.visible').tap()
+    cy.mobile.hideKeyboard()
+    cy.mobile.hideKeyboard()
+    cy.mobile.getByTestId('email').should('be.visible')
+  })
+
+  it('hides the keyboard with another key when asked', () => {
+    cy.mobile.getByTestId('email').type('ada@example.com')
+    cy.mobile.hideKeyboard({ key: 'escape' })
+    cy.mobile.getByTestId('email').should('have.value', 'ada@example.com').and('be.visible')
+  })
+
+  it('copies and pastes', () => {
+    cy.mobile.getByTestId('email').type('ada@example.com').copy().clear().type('Hi ').paste()
+    cy.mobile.getByTestId('email').should('have.value', 'Hi ada@example.com')
+    cy.mobile.getByTestId('password').paste()
+    cy.mobile.getByRole('button', { name: 'Sign in' }).should('be.enabled')
+  })
+
+  it('turns the device', () => {
+    cy.mobile.rotate('landscape')
+    cy.mobile.getByTestId('email').type('ada@example.com').should('have.value', 'ada@example.com')
+    cy.mobile.hideKeyboard()
+    cy.window().then((win) => { expect(win.innerWidth).to.be.greaterThan(win.innerHeight) })
+    cy.mobile.getByRole('checkbox').check().should('be.checked')
+    cy.mobile.screenshot('landscape')
+    cy.mobile.rotate('portrait')
+    cy.window().then((win) => { expect(win.innerWidth).to.be.lessThan(win.innerHeight) })
+  })
+
   it('tells a long press from a tap', () => {
     cy.mobile.getByTestId('email').type('ada@example.com')
     cy.mobile.getByTestId('password').type('cypress123')
@@ -50,6 +82,14 @@ describe('Device commands', () => {
     cy.mobile.getByTestId('email').should('be.visible')
     cy.mobile.terminateApp()
     cy.mobile.getByTestId('email').should('not.exist')
+  })
+
+  it('removes the app and installs it again', () => {
+    cy.mobile.uninstallApp()
+    cy.mobile.uninstallApp() // Already gone, which is fine.
+    cy.mobile.installApp('demo-app/demo.apk')
+    cy.mobile.launchApp()
+    cy.mobile.getByTestId('email').should('be.visible')
   })
 
   it('installs an app and saves a device screenshot', () => {

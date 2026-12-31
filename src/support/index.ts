@@ -1,35 +1,53 @@
-import type { LaunchOptions } from '../driver/types'
-import type { ElementAction, Request, SwipeDirection } from '../protocol'
+import type { HideKey, LaunchOptions, Orientation, SwipeDirection } from '../driver/types'
+import { describe, describeArguments, matches, methodName, type Locator, type Match, type TextOptions } from '../locator'
+import type { ElementAction, Request } from '../protocol'
 import { connect, requireFresh, send, startPolling, stopPolling } from './client'
 import { parseKeys } from './keys'
-import { describe, describeArguments, matches, methodName, type Locator, type Match, type TextOptions } from './locator'
 import { layoutSize, markTouch, mirroredElements, nodeOf, targetOf } from './mirror'
 
 type Role = 'button' | 'textbox' | 'checkbox' | 'switch' | 'radio' | 'img' | 'slider' | 'progressbar' | 'combobox' |
   'list' | 'grid' | 'heading'
 type Element = Cypress.Chainable<JQuery<HTMLElement>>
 type Timeout = { timeout?: number }
+/** autoSwipe: false leaves the page where it is, whatever the plugin options say. */
+type FindOptions = Timeout & { autoSwipe?: boolean }
+/** force: true touches the element even if something covers it. */
+type ActOptions = Timeout & { autoSwipe?: boolean; force?: boolean }
+type SwipeOptions = { distance?: number; durationMs?: number }
+/** The element to swipe to, described like the cy.mobile.getBy commands do. */
+export type SwipeTarget = { exact?: boolean } &
+  ({ text: Match } | { testId: string } | { label: Match } | { placeholder: Match } | { role: Role; name?: Match })
 type Located = JQuery<HTMLElement> & { mobileLocator?: Locator }
 
 export interface MobileCommands {
   /** Starts the app, or the one set as "appId" in the plugin options. */
   launchApp(appId?: string, options?: LaunchOptions): Cypress.Chainable<void>
   launchApp(options: LaunchOptions): Cypress.Chainable<void>
+  /** Installs an .apk file, or updates the app and keeps its data. The path is relative to the project. */
   installApp(path: string): Cypress.Chainable<void>
+  uninstallApp(appId?: string): Cypress.Chainable<void>
   terminateApp(appId?: string): Cypress.Chainable<void>
   /** Opens a link or deep link on the device. */
   openUrl(url: string): Cypress.Chainable<void>
-  getByTestId(testId: string, options?: Timeout): Element
+  getByTestId(testId: string, options?: FindOptions): Element
   /** Matches part of the text, like cy.contains(). Pass { exact: true } for the whole text. */
-  getByText(text: Match, options?: TextOptions & Timeout): Element
-  getByLabel(label: Match, options?: TextOptions & Timeout): Element
-  getByPlaceholder(placeholder: Match, options?: TextOptions & Timeout): Element
-  getByRole(role: Role, options?: { name?: Match } & TextOptions & Timeout): Element
-  /** The way the finger moves: "up" scrolls further down a list. `distance` is 0 to 1. */
-  swipe(direction: SwipeDirection, options?: { distance?: number; durationMs?: number }): Cypress.Chainable<void>
+  getByText(text: Match, options?: TextOptions & FindOptions): Element
+  getByLabel(label: Match, options?: TextOptions & FindOptions): Element
+  getByPlaceholder(placeholder: Match, options?: TextOptions & FindOptions): Element
+  getByRole(role: Role, options?: { name?: Match } & TextOptions & FindOptions): Element
+  /**
+   * Swipes the main list or page. The direction is the way the finger moves: "up" shows what is further down.
+   * `distance` is the part of the list to move by, 0 to 1.
+   */
+  swipe(direction: SwipeDirection, options?: SwipeOptions): Cypress.Chainable<void>
+  /** Swipes the main list or page until the element can be touched, or the list ends. Yields the element. */
+  swipeUntil(direction: SwipeDirection, target: SwipeTarget, options?: Timeout): Element
+  /** Turns the device. Each test starts in portrait again. */
+  rotate(orientation: Orientation): Cypress.Chainable<void>
   back(): Cypress.Chainable<void>
   home(): Cypress.Chainable<void>
-  hideKeyboard(): Cypress.Chainable<void>
+  /** Presses back to hide the keyboard, if it is showing. Pass another `key` for apps where that does not work. */
+  hideKeyboard(options?: { key?: HideKey }): Cypress.Chainable<void>
   /** Saves a full-size picture of the device in the screenshots folder. */
   screenshot(name: string): Cypress.Chainable<void>
 }
@@ -40,9 +58,19 @@ declare global {
       /** Commands for the native app on the connected device. */
       mobile: MobileCommands
       /** Taps an element on the device. .click() does the same. */
-      tap(options?: { timeout?: number }): Chainable<JQuery<HTMLElement>>
-      longPress(options?: { timeout?: number; durationMs?: number }): Chainable<JQuery<HTMLElement>>
+      tap(options?: ActOptions): Chainable<JQuery<HTMLElement>>
+      longPress(options?: ActOptions & { durationMs?: number }): Chainable<JQuery<HTMLElement>>
+      /** Swipes across this element, for example a row of cards ("left") or a list inside a page. */
+      swipe(direction: SwipeDirection, options?: ActOptions & SwipeOptions): Chainable<JQuery<HTMLElement>>
+      /** Swipes this list until the element inside it can be touched, or the list ends. Yields that element. */
+      swipeUntil(direction: SwipeDirection, target: SwipeTarget, options?: Timeout): Chainable<JQuery<HTMLElement>>
+      /** Copies all of the element's text to the device's clipboard. */
+      copy(options?: { timeout?: number }): Chainable<JQuery<HTMLElement>>
+      /** Pastes the device's clipboard into a text field, after what it already holds. */
+      paste(options?: { timeout?: number }): Chainable<JQuery<HTMLElement>>
       mobileFind(locator: unknown, options?: { timeout?: number }): Chainable<JQuery<HTMLElement>>
+      mobileSeek(locator: unknown, options?: FindOptions): Chainable<void>
+      mobileSwipeUntil($within: unknown, direction: SwipeDirection, locator: unknown, options?: Timeout): Chainable<void>
       mobileRequest(name: string, message: string, request: unknown): Chainable<void>
     }
   }
@@ -51,7 +79,11 @@ declare global {
 const DEVICE_REQUEST_TIMEOUT = 60_000
 /** Enough for an emulator to start and an app to install. */
 const LAUNCH_TIMEOUT = 330_000
+const SWIPE_DISTANCE = 0.7
 const ANSWER_MARGIN = 10_000
+/** More than any search may take, since the plugin decides when to stop. */
+const SEARCH_TIMEOUT = 330_000
+const SWIPE_UNTIL_TIMEOUT = 60_000
 
 /** Changes with every test, retry and rerun. */
 let currentTest = 'first'
@@ -87,6 +119,80 @@ Cypress.Commands.addQuery('mobileFind', function (locator: unknown, options: Tim
   }
 })
 
+// ---- Swiping to elements ----
+
+/** What the assertions right after the query being prepared for expect. */
+function expectations(): { absent: boolean; visible: boolean } {
+  const query = (cy as any).state('current').get('next')
+  const asked: unknown[][] = []
+  for (let next = query?.get('next'); next && next.get('chainerId') === query.get('chainerId'); next = next.get('next')) {
+    if (next.get('type') === 'assertion') asked.push(next.get('args'))
+    else if (!next.get('query')) break
+  }
+  return {
+    // A function may well expect nothing to be there, so do not go and look for it.
+    absent: asked.some(([what, value]) => typeof what === 'function' || /^not\.(exist|be\.visible)$/.test(String(what)) ||
+      (/^have\.length$/.test(String(what)) && value === 0)),
+    visible: asked.some(([what]) => what === 'be.visible'),
+  }
+}
+
+/** Runs before a query. Usually the element is there and this ends at once. Otherwise it may swipe to it. */
+Cypress.Commands.add('mobileSeek', (value: unknown, { timeout = Cypress.config('defaultCommandTimeout') }: FindOptions = {}) => {
+  const locator = value as Locator
+  const { absent, visible } = expectations()
+  if (absent) return
+  const stack = invocationStack()
+  const seek = async (): Promise<void> => {
+    const startedAt = performance.now()
+    const first = await send({ op: 'find', locator, visible, timeout })
+    if (first.status !== 'ok' || first.next !== 'swipe') return // The query reports what is wrong.
+    const log = Cypress.log({ name: 'swipe', message: `to find ${describe(locator)}`, autoEnd: false, type: 'parent' } as Partial<Cypress.LogConfig>)
+    const remaining = Math.max(0, timeout - (performance.now() - startedAt))
+    const response = await send({ op: 'search', locator, timeout: remaining })
+    if (response.status === 'error') throw failure(response.message, log, stack)
+    log.snapshot().end()
+  }
+  cy.wrap(seek(), { log: false, timeout: timeout + SEARCH_TIMEOUT })
+})
+
+Cypress.Commands.add('mobileSwipeUntil', (
+  $within: unknown, direction: SwipeDirection, value: unknown, { timeout = SWIPE_UNTIL_TIMEOUT }: Timeout = {},
+) => {
+  const locator = value as Locator
+  const stack = invocationStack()
+  const $list = $within ? requireMirrored($within, 'swipeUntil') : undefined
+  const log = Cypress.log({
+    name: 'swipeUntil', message: `${direction}, ${describe(locator)}`, autoEnd: false, type: $list ? 'child' : 'parent',
+  } as Partial<Cypress.LogConfig>)
+  if ($list && $list.length !== 1) throw failure(`cy.swipeUntil() needs exactly one list, but got ${$list.length}.`, log, stack)
+  const run = async (): Promise<void> => {
+    const within = $list && targetOf(nodeOf($list[0])!)
+    const response = await send({ op: 'swipeUntil', within, direction, locator, timeout })
+    if (response.status === 'error') throw failure(response.message, log, stack)
+    if (response.status === 'gone') throw failure('cy.swipeUntil() lost the list: it is no longer on the screen.', log, stack)
+    startPolling()
+    log.snapshot().end()
+  }
+  cy.wrap(run(), { log: false, timeout: timeout + SEARCH_TIMEOUT })
+})
+
+function toLocator(target: SwipeTarget): Locator {
+  const { exact } = target
+  if ('testId' in target) return { by: 'testId', value: target.testId }
+  if ('role' in target) return { by: 'role', value: target.role, name: target.name, exact }
+  if ('text' in target) return { by: 'text', value: target.text, exact }
+  if ('label' in target) return { by: 'label', value: target.label, exact }
+  if ('placeholder' in target) return { by: 'placeholder', value: target.placeholder, exact }
+  throw misuse("swipeUntil() needs an element to look for, such as { text: 'Order 30' } or { testId: 'order-30' }.")
+}
+
+function swipeUntil($within: unknown, direction: SwipeDirection, target: SwipeTarget, options?: Timeout): Element {
+  const locator = toLocator(target ?? {})
+  cy.mobileSwipeUntil($within, direction, locator, options)
+  return cy.mobileFind(locator)
+}
+
 // ---- Acting on elements ----
 
 const urlIn = (stack = '') => /https?:\/\/[^\s)]+?(?=:\d+:\d+)/.exec(stack)?.[0]
@@ -118,7 +224,7 @@ function failure(message: string, log: Cypress.Log, stack?: string): Error {
 }
 
 function act(
-  $subject: Located, name: string, message: string, action: ElementAction, options: Timeout = {},
+  $subject: Located, name: string, message: string, action: ElementAction, options: ActOptions = {},
 ): Cypress.Chainable<JQuery<HTMLElement>> {
   const timeout = options.timeout ?? Cypress.config('defaultCommandTimeout')
   const stack = invocationStack()
@@ -138,7 +244,9 @@ function act(
     removeMark()
     for (;;) {
       const remaining = Math.max(0, deadline - performance.now())
-      const response = await send({ op: 'act', target: targetOf(nodeOf(element)!), action, timeout: remaining })
+      const response = await send({
+        op: 'act', target: targetOf(nodeOf(element)!), action, timeout: remaining, autoSwipe: options.autoSwipe, force: options.force,
+      })
       if (response.status === 'ok') {
         log.snapshot('after').end()
         return Cypress.$(element) as unknown as JQuery<HTMLElement>
@@ -173,6 +281,18 @@ Cypress.Commands.add('tap', { prevSubject: true }, ($subject, options) =>
 Cypress.Commands.add('longPress', { prevSubject: true }, ($subject, { durationMs = 800, ...options } = {}) =>
   act(requireMirrored($subject, 'longPress'), 'longPress', '', { kind: 'longPress', durationMs }, options))
 
+Cypress.Commands.add('swipe', { prevSubject: true }, ($subject, direction, { distance = SWIPE_DISTANCE, durationMs, ...options } = {}) =>
+  act(requireMirrored($subject, 'swipe'), 'swipe', direction, { kind: 'swipe', direction, distance, durationMs }, options))
+
+Cypress.Commands.add('swipeUntil', { prevSubject: true }, ($subject, direction, target, options) =>
+  swipeUntil($subject, direction, target, options))
+
+Cypress.Commands.add('copy', { prevSubject: true }, ($subject, options) =>
+  act(requireMirrored($subject, 'copy'), 'copy', '', { kind: 'copy' }, options))
+
+Cypress.Commands.add('paste', { prevSubject: true }, ($subject, options) =>
+  act(requireMirrored($subject, 'paste'), 'paste', '', { kind: 'paste' }, options))
+
 // The built-in commands keep working on web pages, and drive the device for elements that mirror it.
 const overwrite = Cypress.Commands.overwrite as unknown as (
   name: string, fn: (original: (...args: unknown[]) => unknown, $subject: unknown, ...args: any[]) => unknown) => void
@@ -203,17 +323,21 @@ for (const [name, wanted] of [['check', true], ['uncheck', false]] as const) {
 }
 
 // Left alone, these would act on the mirror and pass without touching the device.
+const INSTEAD: Record<string, string> = {
+  scrollIntoView: ' Actions swipe to the element by themselves. To swipe further, use .swipe() or .swipeUntil().',
+  scrollTo: ' Use .swipe() or .swipeUntil().',
+}
 for (const name of ['dblclick', 'rightclick', 'trigger', 'select', 'selectFile', 'focus', 'blur', 'submit', 'scrollIntoView', 'scrollTo']) {
   overwrite(name, (original, $subject, ...args) => {
     if (!isMirrored($subject)) return original($subject, ...args)
-    throw misuse(`cy.${name}() is not supported on device elements yet.`)
+    throw misuse(`cy.${name}() is not supported on device elements yet.${INSTEAD[name] ?? ''}`)
   })
 }
 
 // ---- Commands for the whole device ----
 
 Cypress.Commands.add('mobileRequest', (name: string, message: string, request: unknown) => {
-  const timeout = /^(launch|install)App$/.test(name) ? LAUNCH_TIMEOUT : DEVICE_REQUEST_TIMEOUT
+  const timeout = /^(launch|install|uninstall)App$/.test(name) ? LAUNCH_TIMEOUT : DEVICE_REQUEST_TIMEOUT
   const stack = invocationStack()
   const log = Cypress.log({ name, message, autoEnd: false, type: 'parent' } as Partial<Cypress.LogConfig>)
   connect().then({ timeout }, async () => {
@@ -231,7 +355,10 @@ Cypress.Commands.add('mobileRequest', (name: string, message: string, request: u
 })
 
 const request = (name: string, message: string, body: Request) => cy.mobileRequest(name, message, body)
-const locate = (locator: Locator, options?: Timeout) => cy.mobileFind(locator, { timeout: options?.timeout })
+function locate(locator: Locator, { timeout, autoSwipe }: FindOptions = {}): Element {
+  if (autoSwipe !== false) cy.mobileSeek(locator, { timeout })
+  return cy.mobileFind(locator, { timeout })
+}
 
 const mobile: MobileCommands = {
   launchApp(first?: string | LaunchOptions, second?: LaunchOptions) {
@@ -241,6 +368,7 @@ const mobile: MobileCommands = {
     return request('launchApp', appId ?? '', { op: 'launchApp', appId, options, isolate })
   },
   installApp: (path) => request('installApp', path, { op: 'installApp', path }),
+  uninstallApp: (appId) => request('uninstallApp', appId ?? '', { op: 'uninstallApp', appId }),
   terminateApp: (appId) => request('terminateApp', appId ?? '', { op: 'terminateApp', appId }),
   openUrl: (url) => request('openUrl', url, { op: 'openUrl', url }),
   getByTestId: (value, options) => locate({ by: 'testId', value }, options),
@@ -248,11 +376,13 @@ const mobile: MobileCommands = {
   getByLabel: (value, options) => locate({ by: 'label', value, exact: options?.exact }, options),
   getByPlaceholder: (value, options) => locate({ by: 'placeholder', value, exact: options?.exact }, options),
   getByRole: (value, options) => locate({ by: 'role', value, name: options?.name, exact: options?.exact }, options),
-  swipe: (direction, { distance = 0.6, durationMs } = {}) =>
+  swipe: (direction, { distance = SWIPE_DISTANCE, durationMs } = {}) =>
     request('swipe', direction, { op: 'swipe', direction, distance, durationMs }),
+  swipeUntil: (direction, target, options) => swipeUntil(undefined, direction, target, options),
+  rotate: (orientation) => request('rotate', orientation, { op: 'rotate', orientation }),
   back: () => request('back', '', { op: 'back' }),
   home: () => request('home', '', { op: 'home' }),
-  hideKeyboard: () => request('hideKeyboard', '', { op: 'hideKeyboard' }),
+  hideKeyboard: ({ key } = {}) => request('hideKeyboard', key ?? '', { op: 'hideKeyboard', key }),
   screenshot: (name) => request('screenshot', name, { op: 'screenshot', name }),
 }
 

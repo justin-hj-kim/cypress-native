@@ -1,4 +1,4 @@
-import type { Bounds, MobileNode } from '../driver/types'
+import type { Bounds, MobileNode, SwipeDirection } from '../driver/types'
 
 /** An element as the on-device helper reports it. Flags are only present when true. */
 export interface AndroidNode {
@@ -17,6 +17,8 @@ export interface AndroidNode {
   editable?: true
   password?: true
   heading?: true
+  swipes?: SwipeDirection[]
+  layer?: number
   bounds: Bounds
   children?: AndroidNode[]
 }
@@ -58,6 +60,9 @@ export function toMobileNode(node: AndroidNode): MobileNode {
     visible: !node.hidden && node.bounds[2] > 0 && node.bounds[3] > 0,
     focused: !!node.focused,
     password: !!node.password,
+    clickable: node.clickable,
+    swipes: node.swipes,
+    layer: node.layer,
     bounds: node.bounds,
     children: (node.children ?? []).map(toMobileNode),
   }

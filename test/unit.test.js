@@ -1,11 +1,13 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { Session, swipePath } = require('../dist/session')
+const { Session } = require('../dist/session')
+const { coverAt, findLane, mainSwipeable, pathTo } = require('../dist/geometry')
+const { encode, decode } = require('../dist/protocol')
 const { startServer } = require('../dist/server')
 const { shellQuote } = require('../dist/android/adb')
 const { toMobileNode } = require('../dist/android/nodes')
 const { permissionCommands } = require('../dist/android/permissions')
-const { matches, describe: describeLocator } = require('../dist/support/locator')
+const { matches, describe: describeLocator } = require('../dist/locator')
 const { parseKeys } = require('../dist/support/keys')
 
 const node = (overrides = {}) => ({
@@ -22,6 +24,9 @@ function fakeDriver(screens, extra = {}) {
     calls,
     connect: record('connect'), tap: record('tap'), typeText: record('typeText'), setText: record('setText'),
     pressKey: record('pressKey'), swipe: record('swipe'), back: record('back'),
+    hideKeyboard: record('hideKeyboard'), rotate: record('rotate'), uninstallApp: record('uninstallApp'),
+    reveal: async (id) => { calls.push(['reveal', id]); return false },
+    copyText: record('copyText'), paste: record('paste'),
     launchApp: record('launchApp'), installApp: record('installApp'), terminateApp: record('terminateApp'), disconnect: record('disconnect'),
     screenshot: async () => Buffer.from('png'),
     observe: async () => {
@@ -67,6 +72,19 @@ test('starts an app clean once per test, unless told otherwise', async () => {
   assert.deepEqual(launches.map(([, , options]) => options.permissions), [...Array(6).fill('deny'), 'ask'])
 })
 
+test('turns the device back for the next test, and reinstalls an app that a test removed', async () => {
+  const driver = fakeDriver([{ roots: [] }])
+  const subject = session(driver, { appId: 'com.a', apk: 'a.apk', projectRoot: '/p' })
+  await subject.handle({ op: 'launchApp', isolate: '1' })
+  await subject.handle({ op: 'rotate', orientation: 'landscape' })
+  await subject.handle({ op: 'launchApp', isolate: '1' }) // Reopening the app in the same test keeps it turned.
+  await subject.handle({ op: 'uninstallApp' })
+  await subject.handle({ op: 'launchApp', isolate: '2' })
+  await subject.handle({ op: 'launchApp', isolate: '3' })
+  assert.deepEqual(driver.calls.filter(([name]) => name === 'rotate').map(([, way]) => way), ['landscape', 'portrait'])
+  assert.equal(driver.calls.filter(([name]) => name === 'installApp').length, 2)
+})
+
 test('answers permission alerts, touching only what has to change', () => {
   const dump = `    User 0:
       runtime permissions:
@@ -91,11 +109,13 @@ test('hideKeyboard waits for a keyboard that is on its way, and never leaves the
   const hide = async (screens) => {
     const driver = fakeDriver(screens)
     assert.equal((await session(driver).handle({ op: 'hideKeyboard' })).status, 'ok')
-    return driver.calls.filter(([name]) => name === 'back').length
+    return driver.calls.filter(([name]) => name === 'hideKeyboard').length
   }
   assert.equal(await hide([{ roots: focused }, { roots: focused }, { roots: focused, keyboard }, { roots: focused }]), 1)
   assert.equal(await hide([{ roots: [node()] }]), 0)
   assert.equal(await hide([{ roots: focused }]), 0)
+  const stubborn = await session(fakeDriver([{ roots: focused, keyboard }])).handle({ op: 'hideKeyboard' })
+  assert.match(stubborn.message, /kept the keyboard open/)
 })
 
 test('waits for a disabled element, then taps', async () => {
@@ -109,7 +129,7 @@ for (const [name, screen, reason] of [
   ['disabled', { roots: [node({ enabled: false })] }, /disabled/],
   ['hidden', { roots: [node({ visible: false })] }, /not visible/],
   ['off-screen', { roots: [node({ bounds: [0, 3000, 100, 100] })] }, /not visible/],
-  ['under the keyboard', { roots: [node()], keyboard: [0, 120, 1000, 1880] }, /keyboard covers it/],
+  ['under the keyboard', { roots: [node()], keyboard: [0, 90, 1000, 1910] }, /keyboard covers it/],
 ]) {
   test(`never taps an element that is ${name}`, async () => {
     const driver = fakeDriver([screen])
@@ -213,8 +233,150 @@ test('parses special keys the way cy.type() does', () => {
   assert.throws(() => parseKeys('{ctrl}'), /does not support \{ctrl\}/)
 })
 
-test('swipes stay on the screen', () => {
-  for (const direction of ['up', 'down', 'left', 'right']) {
-    for (const [x, y] of swipePath(1000, 2000, direction, 1)) assert.ok(x > 50 && x < 950 && y > 100 && y < 1900)
+// ---- Swiping ----
+
+const text = (id, value, bounds) => node({ id, text: value, bounds })
+/** A list of 100 px rows behind a header (0-200) and a footer (1700-2000), as a real app would report it. */
+function shop({ rows = 40, offset = 0, header = 1, extra = [], inner, bars = true } = {}) {
+  const max = rows * 100 - 2000 + 500
+  const children = Array.from({ length: rows }, (_, i) => text(`row-${i + 1}`, `Row ${i + 1}`, [0, 200 + i * 100 - offset, 1000, 100]))
+    .filter(({ bounds: [, y] }) => y > -100 && y < 2000) // Only what shows exists, as in a real list.
+  if (inner) children.push(inner)
+  const list = node({ id: 'list', testId: 'rows', bounds: [0, 0, 1000, 2000], layer: 0, children,
+    swipes: [offset < max && 'up', offset > 0 && 'down'].filter(Boolean) })
+  const bar = (id, y, height) => node({ id, testId: id, clickable: true, layer: header, bounds: [0, y, 1000, height] })
+  return { hash: `${offset}`, screen: { width: 1000, height: 2000, scale: 2 },
+    roots: [node({ id: 'root', bounds: [0, 0, 1000, 2000], children: [...(bars ? [bar('header', 0, 200), bar('footer', 1700, 300)] : []), list, ...extra] })] }
+}
+/** Moves like a list does. Swipes that start on the header or footer do nothing. */
+function shopDriver(options = {}) {
+  const state = { offset: options.offset ?? 0, rows: options.rows ?? 40 }
+  const max = () => state.rows * 100 - 1500
+  const driver = fakeDriver([], {
+    swipe: async (from, to) => {
+      driver.calls.push(['swipe', from, to])
+      if (options.bars !== false && (from[1] < 200 || from[1] >= 1700)) return
+      state.offset = Math.min(max(), Math.max(0, state.offset + Math.round((from[1] - to[1]) * 0.97)))
+      options.onSwipe?.(state)
+    },
+    observe: async () => shop({ ...options, ...state }),
+  })
+  return { driver, state }
+}
+const byText = (value) => ({ by: 'text', value, exact: true })
+
+test('a swipe starts where nothing covers the list, and not inside a list within it', () => {
+  const inner = node({ id: 'inner', bounds: [0, 1000, 1000, 750], swipes: ['up'] })
+  const screen = shop({ inner })
+  const list = pathTo(screen.roots, 'list')
+  assert.equal(mainSwipeable(screen, 'up').at(-1).id, 'list')
+  const lane = findLane(screen, 'up', list)
+  assert.ok(lane.start[1] < 1000 && lane.start[1] > 900, `started at ${lane.start}`)
+  assert.ok(lane.from >= 190 && lane.to <= 1720)
+  assert.ok(findLane(screen, 'down', list).start[1] < 260)
+  assert.ok(findLane(screen, 'left', list).start[0] <= 920) // The very edge is the system's.
+})
+
+test('the main list is the one a finger would land on', () => {
+  const pager = (...children) => node({ id: 'pager', bounds: [0, 0, 1000, 1900], swipes: ['up'], children })
+  const feed = node({ id: 'feed', bounds: [0, 300, 1000, 1600], swipes: ['up'] })
+  const reviews = node({ id: 'reviews', bounds: [0, 300, 1000, 500], swipes: ['up'] })
+  const tip = node({ id: 'tip', bounds: [500, 200, 400, 300], text: 'New!' })
+  const main = (roots, focusedRoot) =>
+    mainSwipeable({ hash: '', screen: { width: 1000, height: 2000, scale: 2 }, roots, focusedRoot }, 'up')?.at(-1).id
+  assert.equal(main([pager(feed)]), 'feed')
+  assert.equal(main([pager(reviews)]), 'pager')
+  assert.equal(main([pager({ ...feed, swipes: ['down'] })]), 'pager') // At its end, the rest of the page moves.
+  assert.equal(main([pager(feed), tip], 'pager'), 'feed')
+  assert.equal(main([pager(feed), tip], 'tip'), undefined) // A dialog. Swiping behind it could close it.
+})
+
+test('knows what is in front, and does not guess when the platform does not say', () => {
+  const at = (screen, id, point) => coverAt(screen, pathTo(screen.roots, id), point)?.id
+  assert.equal(at(shop(), 'row-16', [500, 1750]), 'footer')
+  assert.equal(at(shop(), 'row-5', [500, 650]), undefined)
+  assert.equal(at(shop({ header: 0 }), 'row-16', [500, 1750]), undefined)
+})
+
+test('moves an element out from under the footer before tapping it', async () => {
+  const { driver, state } = shopDriver()
+  const response = await session(driver).handle(tap(text('row-16', 'Row 16'), 6000))
+  assert.equal(response.status, 'ok')
+  assert.ok(state.offset > 0)
+  const [[, , y]] = taps(driver)
+  assert.ok(y > 200 && y < 1700, `tapped at ${y}`)
+})
+
+test('leaves a covered element alone when swiping is off, and says what covers it', async () => {
+  const covered = { ...tap(text('row-16', 'Row 16'), 600) }
+  for (const [options, request] of [[{ autoSwipe: false }, covered], [{}, { ...covered, autoSwipe: false }]]) {
+    const { driver } = shopDriver()
+    assert.match((await session(driver, options).handle(request)).message, /"footer" covers it/)
+    assert.equal(driver.calls.length, 1) // Connected, and nothing else.
   }
+  const { driver } = shopDriver()
+  assert.equal((await session(driver).handle({ ...covered, force: true })).status, 'ok')
+  assert.deepEqual(taps(driver), [['tap', 500, 1750]])
+})
+
+test('searches a list to its end and back without skipping a row, then stops', async () => {
+  for (const [wanted, offset] of [['Row 40', 0], ['Row 1', 2000], ['Row 23', 0]]) {
+    const { driver } = shopDriver({ offset })
+    const response = await session(driver).handle({ op: 'search', locator: byText(wanted), timeout: 0 })
+    assert.equal(response.status, 'ok', response.message)
+  }
+  const { driver } = shopDriver({ offset: 1000 })
+  const missing = await session(driver).handle({ op: 'search', locator: byText('Row 99'), timeout: 0 })
+  assert.match(missing.message, /getByText\('Row 99', \{ exact: true \}\) did not turn up. Swiped "rows" all the way up and down until it ended: \d swipes, 40 different texts/)
+})
+
+test('does not stop at a sliver of a row that could slip away again', async () => {
+  const { driver, state } = shopDriver({ bars: false, offset: -180 }) // Rows start at 380, so row 17 at 1980 of 2000.
+  const response = await session(driver).handle({ op: 'search', locator: byText('Row 17'), timeout: 0 })
+  assert.equal(response.status, 'ok')
+  const y = 200 + 16 * 100 - state.offset
+  assert.ok(y > 100 && y < 1900, `ended at ${y}`)
+})
+
+test('an endless list is searched for a limited time', async () => {
+  const { driver } = shopDriver({ onSwipe: (state) => { state.rows += 20 } })
+  const started = Date.now()
+  const response = await session(driver, { autoSwipe: { timeout: 300 } })
+    .handle({ op: 'search', locator: byText('Never'), timeout: 0 })
+  assert.match(response.message, /Stopped after 0.3 seconds of swiping "rows", which had not ended yet/)
+  assert.ok(Date.now() - started < 1000)
+})
+
+test('running out of time while a list may be loading is not reported as its end', async () => {
+  const { driver } = shopDriver({ offset: 2500 })
+  const response = await session(driver).handle({ op: 'swipeUntil', direction: 'up', locator: byText('Never'), timeout: 300 })
+  assert.match(response.message, /Stopped after 0.3 seconds/)
+})
+
+test('only swipes for something missing once the screen is quiet, and not while it is loading', async () => {
+  const find = async (driver, options) => {
+    const started = Date.now()
+    const response = await session(driver, options).handle({ op: 'find', locator: byText('Row 30'), visible: false, timeout: 1500 })
+    return [response.next, Date.now() - started]
+  }
+  const [next, waited] = await find(shopDriver().driver)
+  assert.equal(next, 'swipe')
+  assert.ok(waited >= 1000 && waited < 1400)
+  const spinner = node({ id: 'spinner', role: 'progressbar', bounds: [450, 900, 100, 100] })
+  assert.equal((await find(shopDriver({ extra: [spinner] }).driver))[0], undefined)
+  const [off, atOnce] = await find(shopDriver().driver, { autoSwipe: false })
+  assert.ok(off === undefined && atOnce < 100)
+})
+
+test('swipeUntil goes one way only and ends with the element clear of the footer', async () => {
+  const until = (driver, direction, value) => session(driver).handle({ op: 'swipeUntil', direction, locator: byText(value), timeout: 5000 })
+  const { driver, state } = shopDriver()
+  assert.equal((await until(driver, 'up', 'Row 30')).status, 'ok')
+  const y = 200 + 29 * 100 - state.offset + 50
+  assert.ok(y > 200 && y < 1700, `ended at ${y}`)
+  assert.match((await until(driver, 'up', 'Row 1')).message, /Swiped "rows" up until it ended/)
+})
+
+test('text patterns survive the trip to the plugin', () => {
+  assert.deepEqual(decode(encode({ value: /a"b\/c/gi, other: [1, null] })), { value: /a"b\/c/gi, other: [1, null] })
 })

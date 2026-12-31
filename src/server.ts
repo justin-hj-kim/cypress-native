@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { Connection, Request, Response } from './protocol'
+import { decode, type Connection, type Request, type Response } from './protocol'
 
 /**
  * A loopback-only bridge the spec calls directly. Cypress queries have to retry in the browser,
@@ -20,7 +20,7 @@ Promise<{ connection: Connection; server: Server }> {
     res.once('close', () => { if (!res.writableFinished) gone.abort() })
     let response: Response
     try {
-      response = await handle(JSON.parse(await readBody(req)) as Request, gone.signal)
+      response = await handle(decode(await readBody(req)) as Request, gone.signal)
     } catch (error) {
       response = { status: 'error', message: (error as Error).message }
     }

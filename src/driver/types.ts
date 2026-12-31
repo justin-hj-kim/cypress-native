@@ -16,6 +16,12 @@ export interface MobileNode {
   visible: boolean
   focused: boolean
   password: boolean
+  /** Reacts to a tap itself, instead of passing it on to what is behind it. */
+  clickable?: boolean
+  /** Set on lists and pages: the ways a finger can still move them. */
+  swipes?: SwipeDirection[]
+  /** Drawn on top of siblings with a lower number. Left out where the platform does not tell. */
+  layer?: number
   bounds: Bounds
   children: MobileNode[]
 }
@@ -35,6 +41,8 @@ export interface Snapshot {
   keyboard?: Bounds
   /** Top-level windows, back to front. */
   roots: MobileNode[]
+  /** The id of the window that takes input: a dialog does, a tip on top of the page does not. */
+  focusedRoot?: string
   /** Base64 JPEG. Left out when nothing changed since `since`. */
   image?: string
 }
@@ -61,6 +69,14 @@ export type PermissionKind = 'notifications' | 'location' | 'camera' | 'micropho
 /** One answer for everything, or one per kind. Kinds left out are asked about. */
 export type Permissions = PermissionAnswer | Partial<Record<PermissionKind, PermissionAnswer>>
 
+/** The way the finger moves: "up" shows what is further down. */
+export type SwipeDirection = 'up' | 'down' | 'left' | 'right'
+
+export type Orientation = 'portrait' | 'landscape'
+
+/** What to press to hide the keyboard, for apps where the usual way does not work. */
+export type HideKey = 'back' | 'escape' | 'enter'
+
 export type SpecialKey = 'enter' | 'backspace' | 'del' | 'selectAll'
 
 /**
@@ -73,15 +89,27 @@ export interface MobileDriver {
   observe(options?: ObserveOptions): Promise<Snapshot>
   installApp(path: string): Promise<void>
   launchApp(appId: string, options?: LaunchOptions): Promise<void>
+  /** Does nothing if the app is not installed. */
+  uninstallApp(appId: string): Promise<void>
   terminateApp(appId: string): Promise<void>
   openUrl(url: string): Promise<void>
   tap(x: number, y: number, holdMs?: number): Promise<void>
+  /** Must leave the content where the finger lets go, without flying on. */
   swipe(from: [number, number], to: [number, number], durationMs?: number): Promise<void>
+  /** Moves an off-screen element onto the screen, without a finger. False if the platform or the app cannot. */
+  reveal(id: string): Promise<boolean>
   /** Types into the focused field, after whatever it already holds. */
   typeText(text: string): Promise<void>
   /** Replaces the focused field's text. */
   setText(text: string): Promise<void>
   pressKey(key: SpecialKey): Promise<void>
+  /** Copies all of the element's text. Throws if the app does not allow it. */
+  copyText(id: string): Promise<void>
+  /** Pastes into the focused field, at the cursor. */
+  paste(): Promise<void>
+  /** Hides the keyboard if it is showing. Without a key, it must not submit the form or leave the screen. */
+  hideKeyboard(key?: HideKey): Promise<void>
+  rotate(orientation: Orientation): Promise<void>
   back(): Promise<void>
   home(): Promise<void>
   /** Full-resolution PNG. */

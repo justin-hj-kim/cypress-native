@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type {
-  Bounds, LaunchOptions, MobileDriver, ObserveOptions, ScreenInfo, Snapshot, SpecialKey,
+  Bounds, HideKey, LaunchOptions, MobileDriver, ObserveOptions, Orientation, Snapshot, SpecialKey,
 } from '../driver/types'
 import { Adb, findSdk, shellQuote } from './adb'
 import { resolveDevice, type DeviceChoice } from './emulator'
@@ -8,17 +8,20 @@ import { Helper } from './helper'
 import { toMobileNode, type AndroidNode } from './nodes'
 import { permissionCommands } from './permissions'
 
-const IMAGE_WIDTH = 540
+const IMAGE_SHORT_SIDE = 540
 const INSTALL_TIMEOUT = 120_000
 const LAUNCH_TIMEOUT = 20_000
 const RESTART_AFTER_MS = 700
 /** A launching app draws, then shifts to fit the system bars. It has to hold still this long to count as ready. */
 const LAUNCH_STILL_MS = 250
-const ANIMATION_SETTINGS = ['window_animation_scale', 'transition_animation_scale', 'animator_duration_scale']
+const ANIMATION_SETTINGS = ['global window_animation_scale', 'global transition_animation_scale', 'global animator_duration_scale']
+const ROTATION_SETTINGS = ['system accelerometer_rotation', 'system user_rotation']
+const ROTATE_TIMEOUT = 1_500
+const HIDE_KEY_CODES: Record<HideKey, number> = { back: 4, enter: 66, escape: 111 }
 const KEY_CODES = { enter: 66, backspace: 67, del: 112 }
 
-interface HelperWindow { layer: number; type: 'app' | 'keyboard'; bounds: Bounds; root?: AndroidNode }
-interface HelperSnapshot { hash: string; image?: string; windows: HelperWindow[] }
+interface HelperWindow { layer: number; type: 'app' | 'keyboard'; bounds: Bounds; focused?: true; root?: AndroidNode }
+interface HelperSnapshot { hash: string; image?: string; windows: HelperWindow[]; screen: [number, number, number] }
 
 export interface AndroidOptions extends DeviceChoice {
   /** Leave the device's animations on. Off by default on emulators, since moving targets make taps miss. */
@@ -28,7 +31,6 @@ export interface AndroidOptions extends DeviceChoice {
 export class AndroidDriver implements MobileDriver {
   private adb!: Adb
   private helper!: Helper
-  private screen!: ScreenInfo
 
   constructor(private readonly options: AndroidOptions = {}) {}
 
@@ -36,52 +38,53 @@ export class AndroidDriver implements MobileDriver {
     const sdk = findSdk()
     const adb = new Adb(sdk)
     this.adb = adb.forDevice(await resolveDevice(adb, sdk, this.options))
-    this.screen = await this.readScreen()
     this.helper = new Helper(this.adb)
     await this.helper.ensureStarted()
-    if (!this.options.animations && this.adb.serial!.startsWith('emulator-')) await this.turnOffAnimations()
+    await this.restoreSettingsOnExit()
+    if (!this.options.animations && this.adb.serial!.startsWith('emulator-')) {
+      await this.adb.shell(ANIMATION_SETTINGS.map((name) => `settings put ${name} 0`).join('; '))
+    }
   }
 
   async disconnect(): Promise<void> {
     await this.helper?.stop()
   }
 
-  private async turnOffAnimations(): Promise<void> {
+  private async restoreSettingsOnExit(): Promise<void> {
     // The original values are kept on the device until restored. If a helper is killed before it can do that,
-    // the settings still read 0, and the next run must not take that for the original.
-    const saved = '/data/local/tmp/cypress-native-animations'
-    const read = ANIMATION_SETTINGS.map((name) => `settings get global ${name}`).join('; ')
+    // animations still read 0, and the next run must not take that for the original.
+    const settings = [...ANIMATION_SETTINGS, ...ROTATION_SETTINGS]
+    const saved = '/data/local/tmp/cypress-native-settings'
+    const read = settings.map((name) => `settings get ${name}`).join('; ')
     const values = (await this.adb.shell(`[ -s ${saved} ] || { ${read}; } > ${saved}; cat ${saved}`)).split(/\s+/)
-    const command = [...ANIMATION_SETTINGS.map((name, i) => (/^[\d.]+$/.test(values[i])
-      ? `settings put global ${name} ${values[i]}` : `settings delete global ${name}`)), `rm -f ${saved}`].join('; ')
+    const command = [...settings.map((name, i) => (/^[\d.]+$/.test(values[i])
+      ? `settings put ${name} ${values[i]}` : `settings delete ${name}`)), `rm -f ${saved}`].join('; ')
     await this.helper.call('restoreOnExit', { command })
-    await this.adb.shell(ANIMATION_SETTINGS.map((name) => `settings put global ${name} 0`).join('; '))
-  }
-
-  private async readScreen(): Promise<ScreenInfo> {
-    // Each command prints "Physical ..." and, when changed, "Override ..." after it. The last one applies.
-    const size = [...(await this.adb.shell('wm size')).matchAll(/(\d+)x(\d+)/g)].pop()
-    const density = [...(await this.adb.shell('wm density')).matchAll(/density: (\d+)/g)].pop()
-    if (!size || !density) throw new Error('Could not read the device screen size')
-    return { width: Number(size[1]), height: Number(size[2]), scale: Number(density[1]) / 160 }
   }
 
   async observe({ since, image, idleTimeout }: ObserveOptions = {}): Promise<Snapshot> {
     const raw = await this.helper.call<HelperSnapshot>('observe', {
-      since, idleTimeout, imageWidth: image ? IMAGE_WIDTH : 0,
+      since, idleTimeout, imageShortSide: image ? IMAGE_SHORT_SIDE : 0,
     })
+    const [width, height, density] = raw.screen
     const windows = [...raw.windows].sort((a, b) => a.layer - b.layer)
     return {
       hash: raw.hash,
       image: raw.image,
-      screen: this.screen,
+      screen: { width, height, scale: density / 160 },
       keyboard: windows.find((window) => window.type === 'keyboard')?.bounds,
+      focusedRoot: windows.find((window) => window.focused)?.root?.id,
       roots: windows.flatMap((window) => (window.root ? [toMobileNode(window.root)] : [])),
     }
   }
 
   async installApp(path: string): Promise<void> {
+    if (!path.toLowerCase().endsWith('.apk')) throw new Error(`Only .apk files can be installed, not ${path}`)
     await this.adb.run(['install', '-r', '-t', path], INSTALL_TIMEOUT)
+  }
+
+  async uninstallApp(appId: string): Promise<void> {
+    if (await this.adb.shell(`pm path ${shellQuote(appId)} || true`)) await this.adb.run(['uninstall', appId], INSTALL_TIMEOUT)
   }
 
   async launchApp(appId: string, { clearState, permissions = 'allow' }: LaunchOptions = {}): Promise<void> {
@@ -157,6 +160,10 @@ export class AndroidDriver implements MobileDriver {
     await this.helper.call('swipe', { ...rounded, durationMs })
   }
 
+  async reveal(id: string): Promise<boolean> {
+    return this.helper.call<boolean>('reveal', { node: id })
+  }
+
   async typeText(text: string): Promise<void> {
     await this.helper.call('type', { text })
   }
@@ -168,6 +175,31 @@ export class AndroidDriver implements MobileDriver {
   async pressKey(key: SpecialKey): Promise<void> {
     if (key === 'selectAll') await this.adb.shell('input keycombination 113 29') // Ctrl+A
     else await this.helper.call('key', { code: KEY_CODES[key] })
+  }
+
+  async copyText(id: string): Promise<void> {
+    if (!await this.helper.call('copy', { node: id })) {
+      throw new Error('the app does not allow copying it. Its text may be empty, not selectable, or a password')
+    }
+  }
+
+  async paste(): Promise<void> {
+    if (!await this.helper.call('paste')) throw new Error('nothing could be pasted. The clipboard may be empty')
+  }
+
+  async hideKeyboard(key: HideKey = 'back'): Promise<void> {
+    await this.helper.call('hideKeyboard', { code: HIDE_KEY_CODES[key] })
+  }
+
+  /** An app that supports one orientation only stays as it is, like on a real device. */
+  async rotate(orientation: Orientation): Promise<void> {
+    await this.helper.call('rotate', { rotation: orientation === 'landscape' ? 1 : 0 })
+    const deadline = Date.now() + ROTATE_TIMEOUT
+    while (Date.now() < deadline) {
+      const { width, height } = (await this.observe()).screen
+      if (width > height === (orientation === 'landscape')) return
+      await sleep(50)
+    }
   }
 
   async back(): Promise<void> {

@@ -1,4 +1,4 @@
-import type { MobileNode } from '../driver/types'
+import type { MobileNode } from './driver/types'
 
 export type Match = string | RegExp
 export interface TextOptions { exact?: boolean }

@@ -1,4 +1,4 @@
-import { CONNECT_TASK, type Connection, type Request, type Response } from '../protocol'
+import { CONNECT_TASK, encode, type Connection, type Request, type Response } from '../protocol'
 import type { Snapshot } from '../driver/types'
 import { render } from './mirror'
 
@@ -32,7 +32,7 @@ async function post(request: Request): Promise<Response> {
   const response = await fetch(connection.url, {
     method: 'POST',
     headers: { authorization: `Bearer ${connection.token}`, 'content-type': 'application/json' },
-    body: JSON.stringify(request),
+    body: encode(request),
   })
   return response.json() as Promise<Response>
 }
@@ -41,7 +41,8 @@ function show(snapshot: Snapshot, requestedAt: number): void {
   // An older poll can finish after a newer action. Showing it would move the test back in time.
   if (requestedAt < snapshotRequestedAt) return
   snapshotRequestedAt = requestedAt
-  hash = snapshot.hash
+  // Without a picture of a changed screen, leave the hash out so the next poll asks for one.
+  if (snapshot.hash !== hash) hash = snapshot.image ? snapshot.hash : undefined
   render(snapshot)
 }
 
@@ -49,9 +50,9 @@ function show(snapshot: Snapshot, requestedAt: number): void {
 export async function send(request: Request): Promise<Response> {
   active = true
   const requestedAt = performance.now()
-  const response = await post(request)
+  const response = await post(request.op === 'find' ? { ...request, since: hash } : request)
   // An action's snapshot is taken after it finishes, so it beats every poll sent in the meantime.
-  if (response.status !== 'error') show(response.snapshot, request.op === 'observe' ? requestedAt : performance.now())
+  if (response.status !== 'error') show(response.snapshot, request.op === 'observe' || request.op === 'find' ? requestedAt : performance.now())
   return response
 }
 

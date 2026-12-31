@@ -37,12 +37,20 @@ it('finds an article, reads it and saves it for later', () => {
 
   cy.mobile.getByText('Search Wikipedia').tap()
   cy.mobile.getByPlaceholder('Search Wikipedia').type('Golden Gate Bridge')
+  cy.mobile.hideKeyboard() // Must not close the search or its results.
+  cy.mobile.hideKeyboard()
   cy.mobile.getByRole('button', { name: /^Golden Gate Bridge /, ...SLOW }).first().tap()
   closePromotionIfShown()
   cy.mobile.getByRole('heading', { name: 'Golden Gate Bridge', exact: true, ...SLOW }).should('be.visible')
   cy.mobile.getByText('suspension bridge').first().should('be.visible')
 
   cy.mobile.getByText('Got it').tap()
+
+  // Down one swipe at a time, then straight to the far end of the article and back.
+  cy.mobile.swipeUntil('up', { role: 'heading', name: 'History', exact: true }).should('be.visible')
+  cy.mobile.getByRole('heading', { name: 'References' }).first().should('be.visible')
+  cy.mobile.getByRole('heading', { name: 'Golden Gate Bridge', exact: true }).should('be.visible')
+
   cy.mobile.getByTestId('page_save').tap()
   cy.mobile.getByLabel('Saved').should('be.visible')
   cy.mobile.back()

@@ -1,5 +1,5 @@
 import { AndroidDriver } from './android/android-driver'
-import type { MobileDriver, Permissions } from './driver/types'
+import type { HideKey, MobileDriver, Permissions } from './driver/types'
 import { CONNECT_TASK, type Connection } from './protocol'
 import { startServer } from './server'
 import { Session } from './session'
@@ -22,6 +22,13 @@ export interface CypressNativeOptions {
    * kind, e.g. { notifications: 'deny', location: 'allow' }.
    */
   permissions?: Permissions
+  /**
+   * Swipes by itself to reach an element: into view before an action, and through the main list for one that is not
+   * loaded yet. On by default. `timeout` limits one search through a list, 20 seconds by default.
+   */
+  autoSwipe?: boolean | { timeout: number }
+  /** What cy.mobile.hideKeyboard() presses. "back" by default, which is the safest: it reaches only the keyboard. */
+  hideKeyboardKey?: HideKey
   /** Replaces the built-in Android driver, e.g. with one for a device cloud. */
   driver?: MobileDriver
 }
@@ -35,6 +42,8 @@ export function cypressNative(
     appId: options.appId,
     apk: options.apk,
     permissions: options.permissions,
+    autoSwipe: options.autoSwipe,
+    hideKeyboardKey: options.hideKeyboardKey,
     projectRoot: config.projectRoot,
     screenshotsFolder: config.screenshotsFolder || 'cypress/screenshots',
   })

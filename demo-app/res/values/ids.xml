@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <item type="id" name="header" />
+  <item type="id" name="footer" />
+  <item type="id" name="status" />
+  <item type="id" name="page" />
+  <item type="id" name="filters" />
+  <item type="id" name="reviews" />
+  <item type="id" name="note" />
+  <item type="id" name="feed" />
+</resources>

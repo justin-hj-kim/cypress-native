@@ -15,6 +15,7 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityWindowInfo;
 
 import org.json.JSONArray;
@@ -26,11 +27,15 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
 
 /** Reads the screen and injects input through Android's UiAutomation. */
 final class Device {
     private static final int QUIET_MS = 80;
     private static final int SWIPE_STEP_MS = 8;
+    private static final int SWIPE_REST_MS = 60;
+    /** A little more than the 8 dp a finger may wander during a tap. */
+    private static final int SWIPE_START_DP = 9;
 
     private final UiAutomation ui;
     private final Method sourceId = AccessibilityNodeInfo.class.getMethod("getSourceNodeId");
@@ -63,6 +68,11 @@ final class Device {
             case "type": return type(args.getString("text"));
             case "setText": return setFocusedText(args.getString("text"));
             case "key": return key(args.getInt("code"));
+            case "hideKeyboard": return hideKeyboard(args.optInt("code", KeyEvent.KEYCODE_BACK));
+            case "reveal": return onNode(args, node -> node.performAction(AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId()));
+            case "copy": return onNode(args, Device::copy);
+            case "paste": return focusedField().performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            case "rotate": return ui.setRotation(args.getInt("rotation"));
             case "back": return ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
             case "home": return ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
             default: throw new IllegalArgumentException("Unknown op " + op);
@@ -88,7 +98,7 @@ final class Device {
             json.put("id", window.getId());
             json.put("layer", window.getLayer());
             json.put("type", isKeyboard ? "keyboard" : "app");
-            json.put("active", window.isActive());
+            putFlag(json, "focused", window.isFocused());
             putBounds(json, window);
             AccessibilityNodeInfo root = isApp ? window.getRoot() : null;
             if (root != null) json.put("root", serialize(root));
@@ -100,16 +110,17 @@ final class Device {
         result.put("hash", hash);
         result.put("keyboard", keyboard);
         result.put("windows", windows);
-        int maxWidth = args.optInt("imageWidth", 0);
-        if (maxWidth > 0 && !hash.equals(args.optString("since"))) {
-            result.put("image", screenshot(maxWidth, args.optInt("quality", 70)));
+        result.put("screen", screen());
+        int shortSide = args.optInt("imageShortSide", 0);
+        if (shortSide > 0 && !hash.equals(args.optString("since"))) {
+            result.put("image", screenshot(shortSide, args.optInt("quality", 70)));
         }
         return result;
     }
 
     private JSONObject serialize(AccessibilityNodeInfo node) throws JSONException {
         JSONObject json = new JSONObject();
-        json.put("id", node.getWindowId() + "-" + sourceId(node));
+        json.put("id", idOf(node));
         json.put("class", String.valueOf(node.getClassName()));
         json.put("package", String.valueOf(node.getPackageName()));
         if (node.getViewIdResourceName() != null) json.put("resourceId", node.getViewIdResourceName());
@@ -122,7 +133,8 @@ final class Device {
         putFlag(json, "hidden", !node.isVisibleToUser());
         putFlag(json, "focused", node.isFocused());
         putFlag(json, "selected", node.isSelected());
-        putFlag(json, "scrollable", node.isScrollable());
+        if (node.isScrollable()) json.put("swipes", swipes(node));
+        if (node.getDrawingOrder() != 0) json.put("layer", node.getDrawingOrder());
         putFlag(json, "editable", node.isEditable());
         putFlag(json, "password", node.isPassword());
         putFlag(json, "heading", node.isHeading());
@@ -141,9 +153,9 @@ final class Device {
     }
 
     /** Android's own id for the element. hashCode() is made from it, but repeats on screens with many elements. */
-    private String sourceId(AccessibilityNodeInfo node) {
+    private String idOf(AccessibilityNodeInfo node) {
         try {
-            return Long.toHexString((Long) sourceId.invoke(node));
+            return node.getWindowId() + "-" + Long.toHexString((Long) sourceId.invoke(node));
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Could not read an element's id", e);
         }
@@ -163,13 +175,25 @@ final class Device {
         json.put("bounds", new JSONArray().put(r.left).put(r.top).put(r.width()).put(r.height()));
     }
 
-    private String screenshot(int maxWidth, int quality) {
+    /** Width, height and density as they are now, so rotating the device is picked up. */
+    private JSONArray screen() throws Exception {
+        Class<?> type = Class.forName("android.hardware.display.DisplayManagerGlobal");
+        Object display = type.getMethod("getDisplayInfo", int.class).invoke(type.getMethod("getInstance").invoke(null), 0);
+        JSONArray json = new JSONArray();
+        for (String field : new String[] {"logicalWidth", "logicalHeight", "logicalDensityDpi"}) {
+            json.put(display.getClass().getField(field).getInt(display));
+        }
+        return json;
+    }
+
+    private String screenshot(int shortSide, int quality) {
         Bitmap shot = ui.takeScreenshot();
         if (shot == null) return null;
         Bitmap readable = shot.copy(Bitmap.Config.ARGB_8888, false);
-        if (readable.getWidth() > maxWidth) {
-            int height = Math.round(readable.getHeight() * (maxWidth / (float) readable.getWidth()));
-            readable = Bitmap.createScaledBitmap(readable, maxWidth, height, true);
+        float scale = shortSide / (float) Math.min(readable.getWidth(), readable.getHeight());
+        if (scale < 1) {
+            readable = Bitmap.createScaledBitmap(readable, Math.round(readable.getWidth() * scale),
+                    Math.round(readable.getHeight() * scale), true);
         }
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         readable.compress(Bitmap.CompressFormat.JPEG, quality, bytes);
@@ -202,24 +226,46 @@ final class Device {
         return true;
     }
 
-    private boolean swipe(JSONObject args) throws JSONException {
+    /**
+     * Moves a finger in a straight line, slowing down towards the end. A finger that lifts at speed makes the content
+     * fly on by a distance nobody can predict; one that has slowed down leaves it where it was let go.
+     */
+    private boolean swipe(JSONObject args) throws Exception {
         float x1 = args.getInt("x1"), y1 = args.getInt("y1"), x2 = args.getInt("x2"), y2 = args.getInt("y2");
-        int steps = Math.max(2, args.optInt("durationMs", 300) / SWIPE_STEP_MS);
+        int duration = Math.max(1, args.optInt("durationMs", 300));
         long down = SystemClock.uptimeMillis();
         touch(MotionEvent.ACTION_DOWN, down, x1, y1);
-        for (int i = 1; i <= steps; i++) {
+        // Apps ignore the first few pixels, in case it is a tap. Whatever the finger covers before they decide is lost,
+        // so go just past that point and let the app catch up.
+        float slop = SWIPE_START_DP * screen().getInt(2) / 160f, length = (float) Math.hypot(x2 - x1, y2 - y1);
+        if (length > 2 * slop) {
+            x1 += (x2 - x1) * slop / length;
+            y1 += (y2 - y1) * slop / length;
+            for (int i = 0; i < 2; i++) {
+                SystemClock.sleep(SWIPE_STEP_MS);
+                touch(MotionEvent.ACTION_MOVE, down, x1, y1);
+            }
+        }
+        long start = SystemClock.uptimeMillis();
+        for (long passed = 0; passed < duration + SWIPE_REST_MS; passed = SystemClock.uptimeMillis() - start) {
             SystemClock.sleep(SWIPE_STEP_MS);
-            float t = i / (float) steps;
-            touch(MotionEvent.ACTION_MOVE, down, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+            double left = 1 - Math.min(1, (SystemClock.uptimeMillis() - start) / (double) duration);
+            float t = (float) (1 - Math.pow(left, 3));
+            // Waiting for the app to handle each move would make the swipe two to three times slower than asked.
+            touch(MotionEvent.ACTION_MOVE, down, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, false);
         }
         touch(MotionEvent.ACTION_UP, down, x2, y2);
         return true;
     }
 
     private void touch(int action, long downTime, float x, float y) {
+        touch(action, downTime, x, y, true);
+    }
+
+    private void touch(int action, long downTime, float x, float y, boolean waitForApp) {
         MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0);
         event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        boolean delivered = ui.injectInputEvent(event, true);
+        boolean delivered = ui.injectInputEvent(event, waitForApp);
         event.recycle();
         if (!delivered) throw new IllegalStateException("Android rejected the touch at " + x + "," + y);
     }
@@ -229,6 +275,87 @@ final class Device {
         ui.injectInputEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0), true);
         ui.injectInputEvent(new KeyEvent(now, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, 0), true);
         return true;
+    }
+
+    /**
+     * Back closes the keyboard and nothing else, but only while the keyboard is showing. Otherwise it leaves the
+     * screen, so check right before pressing it. Escape is no alternative: it reaches the app, and web content
+     * takes it as "go back". Enter submits forms. A test can still ask for them, for apps that handle Back themselves.
+     */
+    private boolean hideKeyboard(int code) {
+        for (AccessibilityWindowInfo window : ui.getWindows()) {
+            if (window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                return code == KeyEvent.KEYCODE_BACK
+                        ? ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) : key(code);
+            }
+        }
+        return false;
+    }
+
+    /** Copies all of an element's text the way the app's own copy menu does. False if the app does not allow it. */
+    private static boolean copy(AccessibilityNodeInfo node) {
+        int length = node.getText() == null ? 0 : node.getText().length();
+        boolean copied = length > 0 && select(node, 0, length)
+                && node.performAction(AccessibilityNodeInfo.ACTION_COPY);
+        select(node, length, length);
+        return copied;
+    }
+
+    /** False if the element is gone. */
+    private boolean onNode(JSONObject args, Predicate<AccessibilityNodeInfo> action) throws JSONException {
+        String id = args.getString("node");
+        clearCache();
+        for (AccessibilityWindowInfo window : ui.getWindows()) {
+            AccessibilityNodeInfo root = window.getRoot();
+            AccessibilityNodeInfo node = root == null ? null : find(root, id);
+            if (node != null) return action.test(node);
+        }
+        return false;
+    }
+
+    /** The ways a finger can still move an element: "up" shows what is further down. */
+    private static JSONArray swipes(AccessibilityNodeInfo node) {
+        JSONArray swipes = new JSONArray();
+        List<AccessibilityAction> actions = node.getActionList();
+        if (actions.contains(AccessibilityAction.ACTION_SCROLL_DOWN)) swipes.put("up");
+        if (actions.contains(AccessibilityAction.ACTION_SCROLL_UP)) swipes.put("down");
+        if (actions.contains(AccessibilityAction.ACTION_SCROLL_RIGHT)) swipes.put("left");
+        if (actions.contains(AccessibilityAction.ACTION_SCROLL_LEFT)) swipes.put("right");
+        if (swipes.length() > 0) return swipes;
+        // Some lists only know forward and backward. Their rows show which way that is.
+        boolean sideways = String.valueOf(node.getClassName()).matches(".*(Horizontal|Pager).*") || isRow(node);
+        if (actions.contains(AccessibilityAction.ACTION_SCROLL_FORWARD)) swipes.put(sideways ? "left" : "up");
+        if (actions.contains(AccessibilityAction.ACTION_SCROLL_BACKWARD)) swipes.put(sideways ? "right" : "down");
+        return swipes;
+    }
+
+    /** True if the children are next to each other rather than below each other. */
+    private static boolean isRow(AccessibilityNodeInfo node) {
+        AccessibilityNodeInfo first = node.getChildCount() < 2 ? null : node.getChild(0);
+        AccessibilityNodeInfo second = first == null ? null : node.getChild(1);
+        if (second == null) return false;
+        Rect a = new Rect(), b = new Rect();
+        first.getBoundsInScreen(a);
+        second.getBoundsInScreen(b);
+        return a.top == b.top && a.left != b.left && a.width() > 0
+                && !String.valueOf(node.getClassName()).contains("Grid");
+    }
+
+    private static boolean select(AccessibilityNodeInfo node, int start, int end) {
+        Bundle args = new Bundle();
+        args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start);
+        args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end);
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args);
+    }
+
+    private AccessibilityNodeInfo find(AccessibilityNodeInfo node, String id) {
+        if (idOf(node).equals(id)) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            AccessibilityNodeInfo found = child == null ? null : find(child, id);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     /** Real key presses where the keyboard map has them; otherwise the text is appended directly. */
@@ -253,8 +380,20 @@ final class Device {
     private AccessibilityNodeInfo focusedField() {
         clearCache();
         AccessibilityNodeInfo field = ui.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        // For web content this is the web view itself, which holds the field that really has focus.
+        if (field != null && !field.isEditable()) field = focusedFieldIn(field);
         if (field == null) throw new IllegalStateException("No text field has focus");
         return field;
+    }
+
+    private static AccessibilityNodeInfo focusedFieldIn(AccessibilityNodeInfo node) {
+        if (node.isEditable() && node.isFocused()) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            AccessibilityNodeInfo found = child == null ? null : focusedFieldIn(child);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private static boolean setText(AccessibilityNodeInfo field, String text) {

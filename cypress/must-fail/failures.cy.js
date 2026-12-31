@@ -10,5 +10,21 @@ describe('must fail', { defaultCommandTimeout: 1200 }, () => {
   it('tapping an ambiguous match', () => { cy.mobile.getByText('Sign in').tap() })
   it('typing into something that is not a field', () => { cy.mobile.getByTestId('title').type('hello') })
   it('unsupported command on a device element', () => { cy.mobile.getByTestId('title').dblclick() })
+  it('a row that is not in the list', () => {
+    cy.mobile.openUrl('cypress-native-demo://page')
+    cy.mobile.getByText('Product 99').tap()
+  })
+  it('a post that an endless feed never shows', () => {
+    cy.mobile.openUrl('cypress-native-demo://feed')
+    cy.mobile.swipeUntil('up', { text: 'Post 0' }, { timeout: 5000 })
+  })
+  it('an element left under the footer because swiping is off', () => {
+    cy.mobile.openUrl('cypress-native-demo://page')
+    cy.mobile.getByText('Product 20', { autoSwipe: false }).tap({ autoSwipe: false })
+  })
+  it('hiding the keyboard with a key that does not hide it', () => {
+    cy.mobile.getByTestId('email').tap()
+    cy.mobile.hideKeyboard({ key: 'enter' })
+  })
   it('app that is not installed', () => { cy.mobile.launchApp('com.example.missing') })
 })
