@@ -8,7 +8,8 @@ import { Helper } from './helper'
 import { toMobileNode, type AndroidNode } from './nodes'
 import { permissionCommands } from './permissions'
 
-const IMAGE_SHORT_SIDE = 540
+/** Pixels per dp of the picture in Cypress. One dp is shown as one CSS pixel, which is two real ones on most laptops. */
+const IMAGE_SCALE = 2
 const INSTALL_TIMEOUT = 120_000
 const LAUNCH_TIMEOUT = 20_000
 const RESTART_AFTER_MS = 700
@@ -77,7 +78,7 @@ export class AndroidDriver implements MobileDriver {
   async observe({ since, image, idleTimeout }: ObserveOptions = {}): Promise<Snapshot> {
     while (this.closing) await this.closing
     const read = this.helper.call<HelperSnapshot>('observe', {
-      since, idleTimeout, imageShortSide: image ? IMAGE_SHORT_SIDE : 0,
+      since, idleTimeout, imageScale: image ? IMAGE_SCALE : 0,
     })
     this.reads.add(read)
     const raw = await read.finally(() => this.reads.delete(read))

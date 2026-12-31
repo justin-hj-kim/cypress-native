@@ -44,6 +44,8 @@ Everything comes from Android's accessibility information, the same that screen 
 
 This is why it isn't tied to one app: nothing in `src/` looks for a particular name, text or layout. **Keep it that way.** If a fix only works because of how the demo app or Wikipedia is built, it is the wrong fix.
 
+The picture in Cypress is only for people. Nothing is ever found or measured on it. It has 2 pixels per dp (`IMAGE_SCALE`), so that it is sharp on a Retina display at 100% zoom. Android measures sizes in dp, and one dp is shown as one CSS pixel. A fixed size in pixels looks fine on a phone and blurry on a tablet. Reading the screen with this picture took about 10 ms longer on a tablet than with a much smaller one, and test runs took the same time.
+
 It is also the ceiling. What an app leaves out of its accessibility information doesn't exist for the plugin, such as things drawn on a canvas or a map.
 
 ## Before touching an element

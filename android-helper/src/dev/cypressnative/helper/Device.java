@@ -32,6 +32,7 @@ import java.util.function.Predicate;
 /** Reads the screen and injects input through Android's UiAutomation. */
 final class Device {
     private static final int QUIET_MS = 80;
+    private static final int IMAGE_QUALITY = 80;
     private static final int TAP_MS = 30;
     /** Android takes two taps for one gesture when 40 to 300 ms lie between them. */
     private static final int DOUBLE_TAP_GAP_MS = 80;
@@ -115,9 +116,9 @@ final class Device {
         result.put("keyboard", keyboard);
         result.put("windows", windows);
         result.put("screen", screen());
-        int shortSide = args.optInt("imageShortSide", 0);
-        if (shortSide > 0 && !hash.equals(args.optString("since"))) {
-            result.put("image", screenshot(shortSide, args.optInt("quality", 70)));
+        double imageScale = args.optDouble("imageScale", 0);
+        if (imageScale > 0 && !hash.equals(args.optString("since"))) {
+            result.put("image", screenshot(imageScale));
         }
         return result;
     }
@@ -197,17 +198,18 @@ final class Device {
         return info.getClass().getField(field).getInt(info);
     }
 
-    private String screenshot(int shortSide, int quality) {
+    /** `imageScale` is in pixels per dp. Never larger than the screen itself. */
+    private String screenshot(double imageScale) throws Exception {
         Bitmap shot = ui.takeScreenshot();
         if (shot == null) return null;
         Bitmap readable = shot.copy(Bitmap.Config.ARGB_8888, false);
-        float scale = shortSide / (float) Math.min(readable.getWidth(), readable.getHeight());
+        double scale = imageScale * 160 / display("logicalDensityDpi");
         if (scale < 1) {
-            readable = Bitmap.createScaledBitmap(readable, Math.round(readable.getWidth() * scale),
-                    Math.round(readable.getHeight() * scale), true);
+            readable = Bitmap.createScaledBitmap(readable, (int) Math.round(readable.getWidth() * scale),
+                    (int) Math.round(readable.getHeight() * scale), true);
         }
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        readable.compress(Bitmap.CompressFormat.JPEG, quality, bytes);
+        readable.compress(Bitmap.CompressFormat.JPEG, IMAGE_QUALITY, bytes);
         return Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
     }
 
