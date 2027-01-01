@@ -254,6 +254,35 @@ it('shows a picture to the camera', () => {
 })
 ```
 
+## Offline
+
+Every network goes at once, as in airplane mode. The next test starts online again.
+
+```js
+it('tests the app without a connection', () => {
+  const server = window.top.location.port                              // something for the demo app to load
+  cy.mobile.openUrl(`cypress-native-demo://network?port=${server}`)
+  cy.mobile.setOffline()                                               // returns once the device is really offline
+  cy.mobile.getByText('Load', { exact: true }).tap()
+  cy.mobile.getByTestId('status').should('have.text', 'No connection')
+  cy.mobile.setOffline(false)
+  cy.mobile.getByText('Load', { exact: true }).tap()
+  cy.mobile.getByTestId('status').should('have.text', 'Loaded')
+})
+```
+
+## Language
+
+Only this app changes, not the device. The next test starts in the device's own language again. To run every test in one language, set the `language` option in your config.
+
+```js
+it('starts the app in another language', () => {
+  cy.mobile.launchApp({ language: 'fr' })
+  cy.mobile.openUrl('cypress-native-demo://language')
+  cy.mobile.getByTestId('status').should('have.text', 'Bonjour')
+})
+```
+
 ## Two-factor codes
 
 Use a test account, and keep its secret out of your repository, for example in `Cypress.env()`.

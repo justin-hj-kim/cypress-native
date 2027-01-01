@@ -32,6 +32,7 @@ Cypress test  ->  plugin (Node)  ->  adb  ->  helper on the device
 | `src/session.ts` | Runs one request at a time: waits until an element is ready, then acts |
 | `src/geometry.ts` | Works out what covers what, which list is the main one, and where a swipe can start. No device needed, so it is easy to unit test |
 | `src/swiper.ts` | Swipes: brings an element closer, searches a list, decides when a list has ended |
+| `src/language.ts` | Checks language codes. Needs no device |
 | `src/totp.ts` | Two-factor codes. Needs no device |
 | `src/traffic.ts` | Tells whether the app is waiting for a server |
 | `src/driver/types.ts` | `MobileDriver`, what a platform has to provide. Everything above is free of Android |
@@ -151,6 +152,8 @@ The hard part: a list that has ended looks exactly like one that is loading more
 
 It sees only how much, never what or to whom.
 
+**Empty packets must never count as less than nothing.** The plugin takes 72 bytes off for each packet, the most an empty one needs, but many are smaller. That difference used to add up: after some connections that carried nothing, the next real request was hidden behind it, and the plugin gave up on a feed that was still loading. The tests for offline mode brought this out, but any app that opens connections without using them could have. Now what was carried so far can't go below zero. It still adds up from one reading to the next, because a request can be sent in parts.
+
 **When there is no list yet.** The same signs decide how long to wait for one, but it gets at least 4 seconds (`LIST_MS`). The wait starts again whenever something is added to the screen. This matters on tablets: 20 rows fill a phone, but not a tablet, so the app may need several answers before anything can be swiped.
 
 **Limits**
@@ -219,7 +222,7 @@ Pictures that can be tapped count as buttons in every app, not only in Flutter.
   - Nothing depends on these times. On a slow device the note can be missing or mistaken, but the test does the same either way. **Never turn it into a second tap:** a slow app may still be handling the first.
 - **`uninstallApp()`, `terminateApp()` and `launchApp()`** use the `appId` option when they get no app id, never whichever app is on the screen.
 
-## Location, files, camera and two-factor codes
+## Location, files, camera, offline, language and two-factor codes
 
 - **What a test changes on the device is undone when the next test starts** (`Session.startTest`), and when Cypress ends, even by a crash (`AndroidDriver.runOnExit`: the helper on the device does it). Anything new that changes the device has to do both. The camera is the one exception, see below.
 - **`setLocation()`** stands in for the device's `gps` and `network` sources, through Android's own mock locations. The combined source that most apps use follows those two. The helper repeats the location every second, because an app that starts listening later never hears of one that was reported once. Android marks it as simulated, and apps can check that. The emulator's own `geo fix` isn't marked, but works on emulators only, and there is no way to read the old location to put it back. What a server works out from the device's IP address isn't touched. That needs a VPN or proxy.
@@ -234,6 +237,14 @@ Pictures that can be tapped count as buttons in every app, not only in Flutter.
   - The emulator reads the file again each time an app opens the camera, so it is kept until the picture goes.
   - That reading sometimes goes wrong, so the picture is sent again once the camera is open. See [the black square](#the-black-square-why-the-camera-picture-is-sent-again).
   - Afterwards, the room is empty again and the device is held the way it was. Where its camera stood in the room can't be read, so it goes back to where emulators start. The device can't run the emulator's console, so after a crash the next run does this instead.
+- **`setOffline()`** turns on airplane mode, so apps are told what they are told in real life. Android can also block a single app in its firewall, but that only came with recent versions, and it wasn't tried here.
+  - Android answers before anything has happened. So the plugin waits until no network is in use (0.3 to 0.9 seconds). Coming back, it waits for the same kind of network as before. Mobile data returns first and Wi-Fi about 2 seconds later, and apps see that as another change.
+  - Android keeps Wi-Fi on in airplane mode for people who once turned it on there. Then the plugin turns Wi-Fi off as well, and on again afterwards.
+  - `adb` reaches an emulator and a device on a cable without the network. Over Wi-Fi it doesn't, so the command refuses.
+  - The commands that undo it are also kept in a file on the device. If even the helper is killed, the next run uses them. Otherwise, all later tests would quietly run offline.
+- **`language`** uses the setting that Android 13 and newer have for each app (`cmd locale set-app-locales`). It is set after the app's data is wiped, because wiping it resets the language too. Android takes any nonsense without an error, so `src/language.ts` checks the code first. Apps that were never given a language by a test are left alone, so a language that someone chose by hand stays.
+- **A space that keeps words on one line counts as a space** in `getByText()` and the others. French has one before "!" and it looks like any other, so a test written from what is on the screen failed. `cy.contains()` does the same. Assertions such as `have.text` still compare the exact characters.
+- **A plain text can say that it is editable.** Android's `TextView` does once an app has added something to its text. The helper only believes it if the text can also get the focus. Otherwise it became a text field in Cypress, and `have.text` found nothing.
 - **`totp()`** runs in Node and follows RFC 6238. The secret never appears in the Cypress log or in an error.
 - **Touches say that they are a finger** (`Device.java`). Without that, Android's file picker ignored every tap on a file, without an error.
 - **After an update that asks for more permissions**, Android can leave the new ones out of an app's list of answers until something answers them. `permissions.ts` therefore also reads what the app asks for.
@@ -267,6 +278,8 @@ It always does this, because the plugin can't tell whether the picture is there:
 | Flutter | Ente Auth 4.4.27 and LocalSend 1.19.1 only: forms, menus, dialogs, tabs, settings, a very long page and turning the device. No maps, games, or web pages inside a Flutter app |
 | Location, files | The demo app on phones and a tablet, with Android's photo and file pickers. No real app yet |
 | Camera | The demo app in 4:3 and 16:9, upright and on its side, on a phone and a tablet. Ente Auth scans QR codes from it on both, also one of 388 characters. Not tried: taking a photo in an app, web pages that use the camera, and other emulator versions than 37.3 |
+| Offline | The demo app on a phone and a tablet, including a web page inside it, and Wikipedia's search on a phone. Runs killed halfway left both devices online again. Going offline also works where Wi-Fi stays on in airplane mode, in about 3 seconds. Not tried: physical devices |
+| Language | French and Arabic in Wikipedia, Joplin, Ente Auth and LocalSend, so native, React Native and Flutter. Brazilian Portuguese too in the demo app |
 | Two-factor codes | The values in RFC 6238, and the codes that Ente Auth shows: SHA1, SHA256 and SHA512, 6 and 8 digits, 30 and 60 seconds. No login to a real service yet |
 | Not tested | Other Android versions, physical devices, foldables, apps in floating windows, iOS |
 
@@ -277,7 +290,7 @@ It always does this, because the plugin can't tell whether the picture is there:
 - Prove a new test by watching it fail on the old code.
 - Run changes to swiping, lists or rotation on a tablet too. Create one in Android Studio > Device Manager, and choose it with `ANDROID_SERIAL=emulator-5556 npm run cy:run`. Without one, a second phone emulator can pass for an upright tablet: `adb -s emulator-5556 shell "wm size 1600x2560; wm density 320"`, and `wm size reset; wm density reset` afterwards.
 - Tests must not count on how much fits on the screen. A carousel that has to be swiped on a phone can fit on a tablet.
-- `demo-app/` has the awkward screens, opened by link: `page`, `feed`, `web`, `web?inner`, `panes`, `floating`, `location`, `files` and `camera`. Add one when you find a layout that breaks.
+- `demo-app/` has the awkward screens, opened by link: `page`, `feed`, `web`, `web?inner`, `panes`, `floating`, `location`, `files`, `camera`, `network` and `language`. Add one when you find a layout that breaks.
 - Every example in [examples.md](examples.md) is a test in `cypress/e2e/examples.cy.js`, and a unit test compares the two.
 - Rebuild after changing Java: `npm run build:helper` or `npm run build:demo`.
 - Stop extra emulators when you're done. With several running, a plain `npm run cy:open` doesn't know which to use.

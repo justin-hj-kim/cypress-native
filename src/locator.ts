@@ -12,10 +12,17 @@ const METHODS = {
   testId: 'getByTestId', text: 'getByText', label: 'getByLabel', placeholder: 'getByPlaceholder', role: 'getByRole',
 }
 
+/** Spaces that keep words on one line, as French has before "!", look like any other. cy.contains() does the same. */
+const plainSpaces = (text: string) => text.replace(/[\u00a0\u202f]/g, ' ')
+
 function textMatches(actual: string | undefined, wanted: Match, exact?: boolean): boolean {
   if (actual === undefined) return false
-  if (wanted instanceof RegExp) return new RegExp(wanted.source, wanted.flags.replace(/[gy]/g, '')).test(actual)
-  return exact ? actual === wanted : actual.includes(wanted)
+  const shown = plainSpaces(actual)
+  if (wanted instanceof RegExp) {
+    const pattern = new RegExp(wanted.source, wanted.flags.replace(/[gy]/g, ''))
+    return pattern.test(shown) || pattern.test(actual)
+  }
+  return exact ? shown === plainSpaces(wanted) : shown.includes(plainSpaces(wanted))
 }
 
 function allText(node: MobileNode): string {

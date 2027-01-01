@@ -144,6 +144,23 @@ it('shows a picture to the camera', () => {
   cy.mobile.getByTestId('status').should('have.text', 'Sees red, green, blue, white')
 })
 
+it('tests the app without a connection', () => {
+  const server = window.top.location.port                              // something for the demo app to load
+  cy.mobile.openUrl(`cypress-native-demo://network?port=${server}`)
+  cy.mobile.setOffline()                                               // returns once the device is really offline
+  cy.mobile.getByText('Load', { exact: true }).tap()
+  cy.mobile.getByTestId('status').should('have.text', 'No connection')
+  cy.mobile.setOffline(false)
+  cy.mobile.getByText('Load', { exact: true }).tap()
+  cy.mobile.getByTestId('status').should('have.text', 'Loaded')
+})
+
+it('starts the app in another language', () => {
+  cy.mobile.launchApp({ language: 'fr' })
+  cy.mobile.openUrl('cypress-native-demo://language')
+  cy.mobile.getByTestId('status').should('have.text', 'Bonjour')
+})
+
 it('types the code that an authenticator app would show', () => {
   cy.mobile.totp('JBSW Y3DP EHPK 3PXP').then((code) => {               // the setup key of a test account
     cy.mobile.getByTestId('email').type(code).should('have.value', code)

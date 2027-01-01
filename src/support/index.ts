@@ -59,6 +59,8 @@ export interface MobileCommands {
   addFile(path: string): Cypress.Chainable<void>
   /** Shows a picture from your project to the back camera, such as a QR code. Emulators only. */
   setCamera(path: string): Cypress.Chainable<void>
+  /** Cuts the device off from every network, or connects it again with `false`. The next test starts online. */
+  setOffline(isOffline?: boolean): Cypress.Chainable<void>
   /** Yields the code that an authenticator app would show for this secret. */
   totp(secret: string, options?: TotpOptions): Cypress.Chainable<string>
   back(): Cypress.Chainable<void>
@@ -433,6 +435,7 @@ const mobile: MobileCommands = {
   rotate: (orientation) => request('rotate', orientation, { op: 'rotate', orientation }),
   setLocation: (location) => request('setLocation', `${location?.latitude}, ${location?.longitude}`, { op: 'setLocation', location: location ?? {} }),
   addFile: (path) => request('addFile', path, { op: 'addFile', path }),
+  setOffline: (isOffline = true) => request('setOffline', String(isOffline), { op: 'setOffline', isOffline }),
   setCamera: (path) => request('setCamera', path, { op: 'setCamera', picture: '' }),
   totp: (secret, options) => cy.mobileTotp(secret, options),
   back: () => request('back', '', { op: 'back' }),

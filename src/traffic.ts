@@ -5,7 +5,11 @@ const EMPTY_PACKET = 72
 /** Less than this is no request or answer, but upkeep of the connection. */
 const CONTENT = 40
 
-const content = (bytes: number, packets: number) => bytes - packets * EMPTY_PACKET > CONTENT
+/**
+ * What was carried so far, with these packets added. Most empty packets are smaller than the largest one, and must not
+ * count as less than nothing: enough of them would hide the next request.
+ */
+const add = (sum: number, bytes: number, packets: number) => Math.max(0, sum + bytes - packets * EMPTY_PACKET)
 
 /** Follows whether the app is waiting for a server. Shows that a list is loading when nothing on the screen does. */
 export class TrafficWatch {
@@ -16,6 +20,9 @@ export class TrafficWatch {
   /** False if the platform does not tell. */
   isKnown = false
   private before?: Traffic
+  /** Bytes of content since the last request or answer. Adds up, since a request can be sent in parts. */
+  private sent = 0
+  private received = 0
   private reading?: Promise<void>
 
   constructor(private readonly driver: MobileDriver) {}
@@ -33,15 +40,19 @@ export class TrafficWatch {
       this.before = now
       this.isWaiting = false
       this.activeAt = 0
+      this.sent = this.received = 0
     }
     const before = this.before
-    const hasAnswer = content(now.receivedBytes - before.receivedBytes, now.receivedPackets - before.receivedPackets)
-    const hasRequest = content(now.sentBytes - before.sentBytes, now.sentPackets - before.sentPackets)
+    this.before = now
+    this.received = add(this.received, now.receivedBytes - before.receivedBytes, now.receivedPackets - before.receivedPackets)
+    this.sent = add(this.sent, now.sentBytes - before.sentBytes, now.sentPackets - before.sentPackets)
+    const hasAnswer = this.received > CONTENT
+    const hasRequest = this.sent > CONTENT
     // With both, the answer may belong to an earlier request. Waiting too long is better than giving up too soon.
     if (hasRequest) this.isWaiting = true
     else if (hasAnswer) this.isWaiting = false
-    if (hasAnswer || hasRequest) this.activeAt = Date.now()
-    // Keep the old numbers while only empty packets came and went, so that a request sent in parts adds up.
-    if (hasAnswer || hasRequest) this.before = now
+    if (!hasAnswer && !hasRequest) return
+    this.activeAt = Date.now()
+    this.sent = this.received = 0
   }
 }

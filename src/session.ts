@@ -6,6 +6,7 @@ import type { HideKey, MobileDriver, MobileNode, ObserveOptions, Permissions, Sn
 import {
   center, contains, coverAt, didNothing, isVertical, last, mainSwipeable, mayBeCovered, paths, pathTo, uncoveredPoint, visibleBounds, type Path, type Point,
 } from './geometry'
+import { languageTag } from './language'
 import { describe, matches, type Locator } from './locator'
 import type { Request, Response, Target } from './protocol'
 import { isInView, MAX_NUDGES, nameOf, Swiper, type SearchResult } from './swiper'
@@ -41,6 +42,8 @@ export interface SessionOptions {
   /** Installed once, before the first launch. */
   apk?: string
   permissions?: Permissions
+  /** Language that apps start in. */
+  language?: string
   autoSwipe?: boolean | { timeout: number }
   /** How long the end of a list may take to load more. */
   loadTimeout?: number
@@ -56,6 +59,8 @@ interface Ready { point: Point; node: MobileNode; snapshot: Snapshot }
 export class Session {
   private connecting?: Promise<void>
   private installed = false
+  /** Apps that are not in the device's language any more. */
+  private readonly translated = new Set<string>()
   /** Where each element is and since when. Every look at the screen counts, so most taps need no extra wait. */
   private positions = new Map<string, { bounds: string; since: number }>()
   /** Takes back what a test changed on the device, when the next one starts. */
@@ -119,6 +124,17 @@ export class Session {
     return true
   }
 
+  /** What to start the app in: a language, "" for the device's own, or undefined to leave it as it is. */
+  private language(appId: string, asked: string | undefined, isFresh: boolean): string | undefined {
+    const language = asked ?? (isFresh ? this.options.language : undefined)
+    if (language) {
+      const tag = languageTag(language)
+      this.translated.add(appId)
+      return tag
+    }
+    return (isFresh || asked === '') && this.translated.delete(appId) ? '' : undefined
+  }
+
   private async startTest(test?: string): Promise<void> {
     if (!test || this.isolated.test === test) return
     this.isolated = { test, apps: new Set() }
@@ -153,7 +169,8 @@ export class Session {
         const clearState = request.options?.clearState ?? isFirst
         // A relaunch keeps what the user answered, unless the test says what this launch should do.
         const askAgain = clearState || !!request.options?.permissions
-        await driver.launchApp(appId, { permissions: this.options.permissions, ...request.options, clearState, askAgain })
+        const language = this.language(appId, request.options?.language, isFirst || clearState)
+        await driver.launchApp(appId, { permissions: this.options.permissions, ...request.options, clearState, askAgain, language })
         return { ...(await this.settled()), cleared: clearState }
       }
       case 'installApp':
@@ -196,6 +213,11 @@ export class Session {
         await driver.addFile(path)
         return this.settled()
       }
+      case 'setOffline':
+        if (!driver.setOffline) throw new Error('this device does not support it')
+        this.undo.set('setOffline', () => driver.setOffline!(false))
+        await driver.setOffline(request.isOffline)
+        return this.settled()
       case 'setCamera':
         if (!driver.setCamera) throw new Error('this device does not support it')
         this.undo.set('setCamera', () => driver.setCamera!())

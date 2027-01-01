@@ -38,6 +38,7 @@ type Operation =
   | { op: 'rotate'; orientation: Orientation }
   | { op: 'setLocation'; location: GeoLocation }
   | { op: 'addFile'; path: string }
+  | { op: 'setOffline'; isOffline: boolean }
   /** `picture` is a PNG in base64. */
   | { op: 'setCamera'; picture: string }
   | { op: 'back' }

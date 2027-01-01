@@ -11,6 +11,7 @@ import { resolveDevice, type DeviceChoice } from './emulator'
 import { Helper } from './helper'
 import { toMobileTree, type AndroidNode } from './nodes'
 import { permissionCommands } from './permissions'
+import { parseNetwork, READ_NETWORK, type Network } from './network'
 import { abovePicture, recording, startPose, type Pose } from './virtual-room'
 
 /** Pixels per dp of the picture in Cypress. One dp is shown as one CSS pixel, which is two real ones on most laptops. */
@@ -40,6 +41,11 @@ const REMOVE_ADDED_FILES = `[ -f ${ADDED_FILES} ] && while IFS= read -r file; do
   `${SCAN} "$file" </dev/null >/dev/null; done <${ADDED_FILES}; rm -f ${ADDED_FILES}`
 /** Kept on the device while its camera sees a picture: how it was held before, in case Cypress crashes. */
 const HELD = '/data/local/tmp/cypress-native-camera'
+/** On the device while it is offline: the commands that connect it again, in case nothing else gets to do it. */
+const OFFLINE = '/data/local/tmp/cypress-native-offline'
+/** How long Android may take to disconnect, and to connect again: first to mobile data, then to Wi-Fi. */
+const OFFLINE_TIMEOUT = 3_000
+const ONLINE_TIMEOUT = 20_000
 /** When to send the picture again after an app opens the camera, in milliseconds. */
 const RESEND_AFTER = [300, 1200]
 const REAL_LOCATION = [...LOCATION_SOURCES.map((source) => `cmd location providers remove-test-provider ${source}`),
@@ -74,6 +80,8 @@ export class AndroidDriver implements MobileDriver {
   /** Commands that the helper runs on the device when Cypress ends, however it ends. */
   private readonly onExit = new Set<string>()
   private hasFakeLocation = false
+  /** How to connect again, and to what, while the device is offline. */
+  private online?: { network: Network; restore: string }
   /** How the screen is turned, in quarter turns, as of the last look. */
   private turns = 0
   /** Holds the picture that the camera sees. The emulator reads it again whenever an app opens the camera. */
@@ -94,6 +102,7 @@ export class AndroidDriver implements MobileDriver {
     await this.helper.ensureStarted()
     await this.restoreSettingsOnExit()
     await this.setCamera() // In case a crash left a picture.
+    await this.adb.shell(`[ ! -f ${OFFLINE} ] || sh ${OFFLINE}`) // Or left the device offline.
     if (!this.options.animations && this.adb.serial!.startsWith('emulator-')) {
       await this.adb.shell(ANIMATION_SETTINGS.map((name) => `settings put ${name} 0`).join('; '))
     }
@@ -184,7 +193,7 @@ export class AndroidDriver implements MobileDriver {
   }
 
   async launchApp(
-    appId: string, { clearState, permissions = 'allow', askAgain }: LaunchOptions & { askAgain?: boolean } = {},
+    appId: string, { clearState, permissions = 'allow', askAgain, language }: LaunchOptions & { askAgain?: boolean } = {},
   ): Promise<void> {
     const id = shellQuote(appId)
     const resolved = await this.adb.shell(
@@ -196,8 +205,18 @@ export class AndroidDriver implements MobileDriver {
     await this.withoutReading(() => this.adb.shell(clearState ? `pm clear ${id}` : `am force-stop ${id}`))
     const commands = permissionCommands(appId, await this.adb.shell(`dumpsys package ${id}`), permissions, !!askAgain)
     if (commands.length) await this.adb.shell(commands.join('; '))
+    if (language !== undefined) await this.setLanguage(appId, language)
     await this.start(activity)
     await this.waitUntilLaunched(appId, activity)
+  }
+
+  private async setLanguage(appId: string, language: string): Promise<void> {
+    const id = shellQuote(appId)
+    const set = (value: string) => `cmd locale set-app-locales ${id} --locales ${shellQuote(value)}`
+    if (language) await this.runOnExit(set(''))
+    const output = await this.adb.shell(`${set(language)} 2>&1; cmd locale get-app-locales ${id} 2>&1`)
+    if (/\[.*\]/.test(output)) return
+    throw new Error(`the language of an app can only be set on Android 13 or newer (${output})`)
   }
 
   private async start(activity: string): Promise<void> {
@@ -335,6 +354,48 @@ export class AndroidDriver implements MobileDriver {
       await sleep(50)
     }
     if (this.pictures) await this.aim(abovePicture(this.turns))
+  }
+
+  async setOffline(isOffline: boolean): Promise<void> {
+    if (!isOffline) {
+      if (!this.online) return
+      const { network, restore } = this.online
+      await this.adb.shell(restore)
+      this.online = undefined
+      // Until Android is back on the same kind of network, apps would see their connections break once more.
+      await this.waitForNetwork(ONLINE_TIMEOUT, (now) => now?.type === network.type && now.isValidated >= network.isValidated)
+      return
+    }
+    if (this.online) return
+    if (/:\d+$|_adb-tls/.test(this.adb.serial!)) {
+      throw new Error('this device is connected over the network, so going offline would cut it off from Cypress too. Use a cable, or an emulator')
+    }
+    const network = await this.network()
+    if (!network) return
+    const hasWifi = await this.adb.shell('settings get global wifi_on') !== '0'
+    const restore = `cmd connectivity airplane-mode disable${hasWifi ? '; svc wifi enable' : ''}; rm -f ${OFFLINE}`
+    await this.adb.shell(`echo ${shellQuote(restore)} > ${OFFLINE}`)
+    await this.runOnExit(restore)
+    this.online = { network, restore }
+    await this.adb.shell('cmd connectivity airplane-mode enable')
+    if (await this.waitForNetwork(OFFLINE_TIMEOUT, (now) => !now)) return
+    // Android leaves Wi-Fi on in airplane mode for people who turned it on there before.
+    await this.adb.shell('svc wifi disable')
+    if (await this.waitForNetwork(OFFLINE_TIMEOUT, (now) => !now)) return
+    throw new Error(`the device stays connected in airplane mode, through ${(await this.network())?.type}. Android 11 or newer is needed, without a network cable`)
+  }
+
+  private async network(): Promise<Network | undefined> {
+    return parseNetwork(await this.adb.shell(READ_NETWORK))
+  }
+
+  private async waitForNetwork(timeout: number, isReady: (now?: Network) => boolean): Promise<boolean> {
+    const deadline = Date.now() + timeout
+    while (!isReady(await this.network())) {
+      if (Date.now() > deadline) return false
+      await sleep(50)
+    }
+    return true
   }
 
   async setCamera(picture?: Buffer): Promise<void> {

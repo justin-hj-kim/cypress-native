@@ -59,6 +59,7 @@ import 'cypress-native/support'
 | `device` | adb serial to use. Required for a physical phone, so one is never picked by accident |
 | `avd` | Emulator to use by name, started if it isn't running. Needed when several are running. Otherwise the running one, or your first one, is used |
 | `permissions` | Answers permission alerts before they appear: `'allow'` (default), `'deny'` or `'ask'`. See below |
+| `language` | Language that apps start in, such as `'fr'` or `'pt-BR'`. The device's own by default. See [language](#language) |
 | `autoSwipe` | Swipes to an element by itself (default). `false` turns it off; `{ timeout: 40000 }` changes the 20 seconds one search may take. See below |
 | `loadTimeout` | How long the end of a list may take to load more, in milliseconds. See [Lists that load more](#lists-that-load-more) |
 | `hideKeyboardKey` | What `hideKeyboard()` presses: `'back'` (default), `'escape'` or `'enter'` |
@@ -183,7 +184,7 @@ Actions fail if something covers the element and it can't be moved clear. Pass `
 
 | Command | What it does |
 |---|---|
-| `cy.mobile.launchApp(appId?, options?)` | Starts the app |
+| `cy.mobile.launchApp(appId?, options?)` | Starts the app. Options: `clearState`, `permissions` and `language` |
 | `cy.mobile.terminateApp(appId?)` | Closes the app |
 | `cy.mobile.installApp(path)` | Installs an `.apk` file |
 | `cy.mobile.uninstallApp(appId?)` | Removes the app and its data |
@@ -194,6 +195,7 @@ Actions fail if something covers the element and it can't be moved clear. Pass `
 | `cy.mobile.setLocation({ latitude, longitude })` | Tells apps that the device's GPS is there. Call it again to move. The next test starts at the real location. Doesn't change where the internet connection comes from, see [location](#location) |
 | `cy.mobile.addFile(path)` | Puts a file from your project on the device, for the app to pick. Photos and videos go with the camera's, anything else to Downloads. The next test starts without it |
 | `cy.mobile.setCamera(path)` | Shows a picture from your project to the back camera, such as a QR code. Emulators only. See [camera](#camera) |
+| `cy.mobile.setOffline()` | Cuts the device off from every network. `setOffline(false)` connects it again, and so does the next test. See [offline](#offline) |
 | `cy.mobile.totp(secret, options?)` | Yields the two-factor code that an authenticator app would show. See [two-factor codes](#two-factor-codes) |
 | `cy.mobile.hideKeyboard()` | Closes the keyboard, if there is one. Presses Back, which reaches only the keyboard. For apps where that doesn't work, pass `{ key: 'enter' }` to tap Done (or Next, or Search) on the keyboard itself, or `{ key: 'escape' }`. Either can also submit a form or leave the screen |
 | `cy.mobile.back()`, `home()` | Presses Back or Home |
@@ -227,6 +229,34 @@ Works before or while the app has the camera open. The next test starts without 
 - The emulator has to have its back camera set to **VirtualScene**, as new ones in Android Studio do. If not, the error says where to change it.
 - **Right after the camera opens, the picture can be black or missing for up to half a second.** That's a fault in the emulator. The plugin sends the picture again once the camera is open, which [brings it back](docs/how-it-works.md#the-black-square-why-the-camera-picture-is-sent-again). Scanners just keep looking, but wait a second before taking a photo.
 - To an app, the device lies flat on its back while it sees the picture. That only matters if the app uses motion sensors.
+
+### Offline
+
+```js
+cy.mobile.setOffline()
+cy.mobile.getByText('Cannot connect to internet').should('be.visible')
+cy.mobile.setOffline(false)
+cy.mobile.getByRole('button', { name: 'Retry' }).tap()
+```
+
+Works before the app starts or while it runs, and apps notice it the way they do in airplane mode. The command waits until the device is really offline, or really back. Going offline usually takes under a second, coming back about 4 seconds.
+
+- **The whole device goes offline**, not just your app. That includes servers on your computer that the app uses.
+- **It's all or nothing.** A slow connection, or one server that is down, can't be tested this way.
+- **Not for a device that is connected over Wi-Fi**, as some device clouds do, because it would cut off Cypress too. The command then fails before changing anything. A cable or an emulator is fine.
+
+### Language
+
+```js
+cy.mobile.launchApp({ language: 'fr' })
+```
+
+Only the app changes, not the device. Later launches in the same test keep the language, and the next test starts in the device's own again. Use the `language` option in your config to run every test in one.
+
+- **Needs Android 13 or newer.** Older versions can only change the whole device, so the command fails there and says so.
+- **It works like the language setting Android has for each app.** An app that picks its language in another way, such as from your account or the country of your connection, doesn't change.
+- Texts the app has no translation for stay in its default language. Android's own parts, such as permission alerts and the keyboard, stay in the device's language.
+- Find elements by test id where you can, and the same test works in every language.
 
 ### Two-factor codes
 
@@ -300,7 +330,7 @@ How each decision is made, why, and where it stops is in [docs/how-it-works.md](
 - Tested on emulators only: phones and tablets with Android API 37, on an Apple silicon Mac.
 - An app can see that a location is simulated, and some, such as banking apps, refuse it.
 - `cy.mobile.addFile()` doesn't replace a file that was already on the device. It fails, so rename yours.
-- With `testIsolation: false`, a location, added files and a camera picture stay until Cypress closes.
+- With `testIsolation: false`, a location, added files, a camera picture and offline mode stay until Cypress closes.
 - With two apps side by side on a tablet, only the one opened or touched last is searched.
 
 ## Working on this repo

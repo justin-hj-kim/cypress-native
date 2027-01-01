@@ -46,4 +46,12 @@ describe('LocalSend, a Flutter app', () => {
     cy.mobile.rotate('landscape')
     cy.mobile.getByText('No favorite devices yet').should('be.visible')
   })
+
+  it('speaks French, and Arabic from right to left', () => {
+    cy.mobile.launchApp({ language: 'fr' })
+    cy.mobile.getByRole('button', { name: 'Paramètres' }).tap()
+    cy.mobile.getByText('Général').should('be.visible')
+    cy.mobile.launchApp({ language: 'ar' })
+    cy.mobile.getByRole('button', { name: 'الإعدادات' }).tap()
+  })
 })

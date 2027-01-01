@@ -36,6 +36,13 @@ describe('must fail', { defaultCommandTimeout: 1200 }, () => {
   it('a file that is not there', () => { cy.mobile.addFile('cypress/fixtures/missing.png') })
   it('a camera picture that is not there', () => { cy.mobile.setCamera('cypress/fixtures/missing.png') })
   it('a camera picture that is no picture', () => { cy.mobile.setCamera('cypress.config.js') })
+  it('a language that does not exist', () => { cy.mobile.launchApp({ language: 'xx-YY' }) })
+  it('a page that needs the internet, offline', () => {
+    cy.mobile.launchApp()
+    cy.mobile.setOffline()
+    cy.mobile.openUrl('cypress-native-demo://network?port=1')
+    cy.mobile.getByText('web: online')
+  })
   it('a secret with a typing error', () => { cy.mobile.totp('JBSWY3DPEHPK3PX1') })
   it('app that is not installed', () => { cy.mobile.launchApp('com.example.missing') })
 })

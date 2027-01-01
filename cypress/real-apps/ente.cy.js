@@ -60,4 +60,9 @@ describe('Ente Auth, a Flutter app', () => {
     cy.mobile.getByRole('button', { name: 'Scan a QR code' }).tap()
     expectCode('Scanned', SECRET)
   })
+
+  it('speaks French', () => {
+    cy.mobile.launchApp({ language: 'fr', clearState: true })
+    cy.mobile.getByText('Utiliser sans sauvegardes').tap()
+  })
 })

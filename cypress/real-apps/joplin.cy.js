@@ -74,3 +74,9 @@ it('does not touch the closed side menu, which is behind the page', () => {
   cy.mobile.getByRole('button', { name: 'New Notebook' }).tap()
   cy.then(() => { throw new Error('The menu is closed, so this should have failed') })
 })
+
+it('speaks French', () => {
+  cy.mobile.launchApp({ language: 'fr', clearState: true })
+  cy.mobile.getByText('1. Bienvenue dans Joplin !').should('be.visible')
+  cy.mobile.getByLabel('Barre latérale').tap()
+})

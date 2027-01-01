@@ -62,3 +62,22 @@ it('finds an article, reads it and saves it for later', () => {
   cy.mobile.getByText('All articles').should('be.visible')
   cy.mobile.getByText('Golden Gate Bridge', { exact: true }).should('be.visible')
 })
+
+it('says that it is offline, and searches once it is back', () => {
+  cy.mobile.getByText('Search', { exact: true }).tap()
+  cy.mobile.getByText('A Faster way to Search').should('be.visible')
+  cy.mobile.getByLabel('Close').tap()
+  cy.mobile.setOffline()
+  cy.mobile.getByText('Search Wikipedia').tap()
+  cy.mobile.getByPlaceholder('Search Wikipedia').type('Golden Gate Bridge')
+  cy.mobile.getByText('Cannot connect to internet', SLOW).should('be.visible')
+  cy.mobile.setOffline(false)
+  cy.mobile.getByRole('button', { name: 'Retry' }).tap()
+  cy.mobile.getByRole('button', { name: /^Golden Gate Bridge /, ...SLOW }).should('exist')
+})
+
+it('speaks French', () => {
+  cy.mobile.launchApp({ language: 'fr', clearState: true })
+  cy.mobile.getByText('Tout le savoir du monde', SLOW).should('be.visible')
+  cy.mobile.getByLabel('Suivant').tap()
+})

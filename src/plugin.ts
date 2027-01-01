@@ -23,6 +23,8 @@ export interface CypressNativeOptions {
    * kind, e.g. { notifications: 'deny', location: 'allow' }.
    */
   permissions?: Permissions
+  /** Language that apps start in, such as "fr" or "pt-BR". The device's own by default. */
+  language?: string
   /**
    * Swipes by itself to reach an element: into view before an action, and through the main list for one that is not
    * loaded yet. On by default. `timeout` limits one search through a list, 20 seconds by default.
@@ -48,6 +50,7 @@ export function cypressNative(
     appId: options.appId,
     apk: options.apk,
     permissions: options.permissions,
+    language: options.language,
     autoSwipe: options.autoSwipe,
     loadTimeout: options.loadTimeout,
     hideKeyboardKey: options.hideKeyboardKey,

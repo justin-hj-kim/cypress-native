@@ -10,6 +10,9 @@ const { startServer } = require('../dist/server')
 const { shellQuote } = require('../dist/android/adb')
 const { AndroidDriver } = require('../dist/android/android-driver')
 const { toMobileNode, toMobileTree } = require('../dist/android/nodes')
+const { TrafficWatch } = require('../dist/traffic')
+const { parseNetwork } = require('../dist/android/network')
+const { languageTag } = require('../dist/language')
 const { abovePicture, recording, startPose } = require('../dist/android/virtual-room')
 const { permissionCommands } = require('../dist/android/permissions')
 const { matches, describe: describeLocator } = require('../dist/locator')
@@ -37,7 +40,7 @@ function fakeDriver(screens, extra = {}) {
     reveal: async (id) => { calls.push(['reveal', id]); return false },
     copyText: record('copyText'), paste: record('paste'),
     launchApp: record('launchApp'), installApp: record('installApp'), terminateApp: record('terminateApp'), disconnect: record('disconnect'),
-    setLocation: record('setLocation'), addFile: record('addFile'), removeAddedFiles: record('removeAddedFiles'), setCamera: record('setCamera'),
+    setLocation: record('setLocation'), addFile: record('addFile'), removeAddedFiles: record('removeAddedFiles'), setCamera: record('setCamera'), setOffline: record('setOffline'),
     screenshot: async () => Buffer.from('png'),
     observe: async () => {
       const screen = screens[Math.min(index++, screens.length - 1)]
@@ -591,6 +594,17 @@ test('every example in the docs is one of the tests', () => {
   assert.equal(examples.length, spec.match(/^(it|beforeEach)\(/gm).length)
 })
 
+test('takes a space that keeps words on one line for a space', () => {
+  for (const space of [' ', '\u00a0', '\u202f']) {
+    const title = node({ text: `Bienvenue${space}!` })
+    for (const value of ['Bienvenue !', 'Bienvenue\u00a0!', /^Bienvenue !$/, /^Bienvenue\s!$/]) {
+      assert.ok(matches(title, { by: 'text', value, exact: true }), `${JSON.stringify(title.text)} ${value}`)
+    }
+    assert.ok(!matches(title, { by: 'text', value: 'Bienvenue!' }))
+  }
+  assert.ok(matches(node({ text: 'Bienvenue\u00a0!' }), { by: 'text', value: /\u00a0/ }))
+})
+
 test('text patterns survive the trip to the plugin', () => {
   assert.deepEqual(decode(encode({ value: /a"b\/c/gi, other: [1, null] })), { value: /a"b\/c/gi, other: [1, null] })
 })
@@ -755,6 +769,65 @@ test('shows the camera a picture until the next test, where the device can', asy
   assert.deepEqual(driver.calls.slice(1), [['setCamera', picture], ['back'], ['setCamera'], ['back']])
   const without = session(fakeDriver([{ roots: [node()] }], { setCamera: undefined }))
   assert.match((await without.handle({ op: 'setCamera', picture: '' })).message, /does not support it/)
+})
+
+test('sees a request after connections that carried nothing', async () => {
+  // Sent and received, in bytes and packets, as an app did that opened three connections and then asked for a page.
+  const counts = [[0, 0, 0, 0], [140, 3, 84, 2], [280, 6, 168, 4], [396, 8, 434, 6], [536, 11, 518, 8], [857, 14, 602, 10], [897, 15, 766, 11], [1118, 16, 806, 12]]
+  const driver = { traffic: async () => {
+    const [sentBytes, sentPackets, receivedBytes, receivedPackets] = counts.shift()
+    return { appId: 'com.a', sentBytes, sentPackets, receivedBytes, receivedPackets }
+  } }
+  const watch = new TrafficWatch(driver)
+  const waiting = []
+  while (counts.length) { await watch.look(); waiting.push(watch.isWaiting) }
+  assert.deepEqual(waiting, [false, false, false, false, false, true, false, true])
+})
+
+test('goes offline until the next test, where the device can', async () => {
+  const driver = fakeDriver([{ roots: [node()] }])
+  const subject = session(driver)
+  await subject.handle({ op: 'setOffline', isOffline: true, isolate: 'one' })
+  await subject.handle({ op: 'back', isolate: 'two' })
+  assert.deepEqual(driver.calls.slice(1), [['setOffline', true], ['setOffline', false], ['back']])
+  const without = session(fakeDriver([{ roots: [node()] }], { setOffline: undefined }))
+  assert.match((await without.handle({ op: 'setOffline', isOffline: true })).message, /does not support it/)
+})
+
+test('does not go offline on a device that is connected over the network', async () => {
+  for (const serial of ['192.168.1.20:5555', 'adb-R58M123-abcdef._adb-tls-connect._tcp']) {
+    const driver = new AndroidDriver()
+    const commands = []
+    driver.adb = { serial, shell: async (command) => { commands.push(command); return '' } }
+    await assert.rejects(driver.setOffline(true), /cut it off from Cypress too/)
+    await driver.setOffline(false)
+    assert.deepEqual(commands, [])
+  }
+})
+
+test('reads which network apps use', () => {
+  const line = (state) => `Active default network: 103\n  NetworkAgentInfo{network{103}  ni{WIFI CONNECTED extra: } Score(Policies : EVER_VALIDATED${state} ; KeepConnected : 0)`
+  assert.deepEqual(parseNetwork(line('&IS_VALIDATED')), { type: 'WIFI', isValidated: true })
+  assert.deepEqual(parseNetwork(line('')), { type: 'WIFI', isValidated: false }) // It was once, but is not now.
+  assert.equal(parseNetwork('Active default network: none'), undefined)
+  assert.throws(() => parseNetwork(''), /does not say/)
+})
+
+test('starts apps in the language of the launch, then of the plugin, then of the device', async () => {
+  const launched = async (options, ...launches) => {
+    const driver = fakeDriver([{ roots: [node()] }])
+    const subject = session(driver, { appId: 'app', ...options })
+    for (const [isolate, launch] of launches) await subject.handle({ op: 'launchApp', options: launch, isolate })
+    return driver.calls.filter(([name]) => name === 'launchApp').map(([, , { language }]) => language)
+  }
+  assert.deepEqual(await launched({}, ['one', { language: 'pt-br' }], ['one'], ['two', { clearState: false }], ['two']), ['pt-BR', undefined, '', undefined])
+  assert.deepEqual(await launched({ language: 'fr' }, ['one'], ['one'], ['one', { language: 'de' }], ['two']), ['fr', undefined, 'de', 'fr'])
+  assert.deepEqual(await launched({}, ['one'], ['two']), [undefined, undefined]) // Leaves a language that people chose themselves.
+})
+
+test('says when a language does not exist', () => {
+  assert.deepEqual(['fr', 'pt-br', 'zh-hant', 'zh-Hans-CN', 'en-XA'].map(languageTag), ['fr', 'pt-BR', 'zh-Hant', 'zh-Hans-CN', 'en-XA'])
+  for (const wrong of ['french', 'xx-YY', 'fr_FR', 'nonsense', '-', 'und']) assert.throws(() => languageTag(wrong), /is not a language/, wrong)
 })
 
 test('leaves the camera of a real device alone, also afterwards', async () => {

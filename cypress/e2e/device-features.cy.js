@@ -97,3 +97,65 @@ describe('camera', () => {
     cy.mobile.getByTestId('status').should('have.text', upright)
   })
 })
+
+describe('offline mode', () => {
+  // The app tries to reach the server that this page comes from.
+  const open = () => {
+    cy.mobile.launchApp()
+    cy.mobile.openUrl(`cypress-native-demo://network?port=${window.top.location.port}`)
+  }
+  const load = (result) => {
+    cy.mobile.getByText('Load', { exact: true }).tap()
+    cy.mobile.getByTestId('status').should('have.text', result)
+  }
+
+  it('cuts the app off while it runs, and connects it again', () => {
+    open()
+    load('Loaded')
+    cy.mobile.getByText('web: online').should('be.visible')
+    cy.mobile.setOffline()
+    load('No connection') // At once, without waiting for Android.
+    cy.mobile.getByTestId('network').should('have.text', 'Android: online offline')
+    cy.mobile.getByText('web: offline').should('be.visible')
+    cy.mobile.setOffline(false)
+    load('Loaded')
+    cy.mobile.getByText('web: online').should('be.visible')
+  })
+
+  it('starts an app without a connection', () => {
+    cy.mobile.setOffline()
+    open()
+    load('No connection')
+    cy.mobile.getByTestId('network').should('have.text', 'Android:')
+  })
+
+  it('is online again in the next test, without another change', () => {
+    open()
+    load('Loaded')
+    cy.wait(3000)
+    cy.mobile.getByTestId('network').should('have.text', 'Android: online')
+  })
+})
+
+describe('app language', () => {
+  const expectLanguage = (greeting, code) => {
+    cy.mobile.openUrl('cypress-native-demo://language')
+    cy.mobile.getByTestId('status').should('have.text', greeting)
+    cy.mobile.getByTestId('network').should('have.text', `code: ${code}`)
+    cy.mobile.getByText(`web: ${code}`).should('be.visible')
+  }
+
+  it('starts the app in another language, and keeps it for the rest of the test', () => {
+    cy.mobile.launchApp({ language: 'pt-br' })
+    expectLanguage('Bom dia', 'pt-BR')
+    cy.mobile.launchApp()
+    expectLanguage('Bom dia', 'pt-BR')
+    cy.mobile.launchApp({ language: 'ar' }) // Written from right to left.
+    expectLanguage('صباح الخير', 'ar')
+  })
+
+  it('is back in the language of the device in the next test, also with the data kept', () => {
+    cy.mobile.launchApp({ clearState: false })
+    expectLanguage('Good morning', 'en-US')
+  })
+})

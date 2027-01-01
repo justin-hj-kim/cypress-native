@@ -141,7 +141,9 @@ final class Device {
         putFlag(json, "selected", node.isSelected());
         if (node.isScrollable()) json.put("swipes", swipes(node));
         if (node.getDrawingOrder() != 0) json.put("layer", node.getDrawingOrder());
-        putFlag(json, "editable", node.isEditable());
+        // A plain text that the app added something to also says that it is editable.
+        boolean isPlainText = "android.widget.TextView".contentEquals(String.valueOf(node.getClassName())) && !node.isFocusable();
+        putFlag(json, "editable", node.isEditable() && !isPlainText);
         putFlag(json, "password", node.isPassword());
         putFlag(json, "heading", node.isHeading());
         Rect bounds = new Rect();

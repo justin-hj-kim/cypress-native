@@ -17,6 +17,8 @@ import android.location.Location;
 import android.location.LocationManager;
 import android.media.Image;
 import android.media.ImageReader;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -33,6 +35,9 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.util.List;
 import java.util.Locale;
 
@@ -40,7 +45,9 @@ import java.util.Locale;
  * Screens that use the device itself. Opened with cypress-native-demo:// and one of:
  * location (where the device is, from each source that apps read it from),
  * files (picks a photo or a document, and shows its name and size),
- * camera (what the back camera sees, with the colors of the picture in it. Add ?wide for 16:9).
+ * camera (what the back camera sees, with the colors of the picture in it. Add ?wide for 16:9),
+ * network (what Android says, each change of it, and whether the computer's port in ?port can be reached),
+ * language (a translated text, and what the code and a web page take for the language).
  */
 public class DeviceActivity extends Activity {
     private LinearLayout column;
@@ -55,6 +62,8 @@ public class DeviceActivity extends Activity {
         switch (getIntent().getData().getHost()) {
             case "location": location(); break;
             case "camera": camera(); break;
+            case "network": network(); break;
+            case "language": language(); break;
             default: files();
         }
     }
@@ -114,6 +123,50 @@ public class DeviceActivity extends Activity {
                     + cursor.getLong(cursor.getColumnIndexOrThrow(OpenableColumns.SIZE)) + " bytes, "
                     + getContentResolver().getType(file));
         }
+    }
+
+    // ---- Network and language ----
+
+    private void network() {
+        TextView history = text(R.id.network);
+        history.setText("Android:");
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network network) { add("online"); }
+            @Override public void onLost(Network network) { add("offline"); }
+            private void add(String what) { runOnUiThread(() -> history.append(" " + what)); }
+        });
+        status = text(R.id.status);
+        Button load = new Button(this);
+        load.setText("Load");
+        load.setAllCaps(false);
+        int port = Integer.parseInt(getIntent().getData().getQueryParameter("port"));
+        load.setOnClickListener(view -> {
+            status.setText("Loading");
+            new Thread(() -> {
+                String result = "Loaded";
+                try (Socket socket = new Socket()) {
+                    socket.connect(new InetSocketAddress("10.0.2.2", port), 3000);
+                } catch (IOException e) { result = "No connection"; }
+                String text = result;
+                runOnUiThread(() -> status.setText(text));
+            }).start();
+        });
+        column.addView(load);
+        web("navigator.onLine ? 'web: online' : 'web: offline'", "onoffline = ononline = show");
+    }
+
+    private void language() {
+        text(R.id.status).setText(R.string.greeting);
+        text(R.id.network).setText("code: " + Locale.getDefault().toLanguageTag());
+        web("'web: ' + navigator.language", "");
+    }
+
+    private void web(String text, String more) {
+        WebView web = new WebView(this);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.loadDataWithBaseURL("https://demo.invalid/", "<p id=web></p><script>const show = () => document.getElementById('web').textContent = "
+                + text + "; show(); " + more + "</script>", "text/html", "utf-8", null);
+        column.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
     }
 
     // ---- Camera ----

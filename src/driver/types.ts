@@ -64,6 +64,11 @@ export interface LaunchOptions {
   clearState?: boolean
   /** Answers permission alerts before they appear. Replaces the "permissions" plugin option for this launch. */
   permissions?: Permissions
+  /**
+   * Language of the app, such as "fr" or "pt-BR". Replaces the "language" plugin option for this launch. Later launches
+   * in the same test keep it.
+   */
+  language?: string
 }
 
 /** "ask" shows the alert, as on a real user's phone. */
@@ -97,7 +102,10 @@ export interface MobileDriver {
   disconnect(): Promise<void>
   observe(options?: ObserveOptions): Promise<Snapshot>
   installApp(path: string): Promise<void>
-  /** `askAgain` takes back answers from earlier launches, for permissions that should be asked about. */
+  /**
+   * `askAgain` takes back answers from earlier launches, for permissions that should be asked about. An empty `language`
+   * is the device's own. Without one, the app keeps the language it has.
+   */
   launchApp(appId: string, options?: LaunchOptions & { askAgain?: boolean }): Promise<void>
   /** Does nothing if the app is not installed. */
   uninstallApp(appId: string): Promise<void>
@@ -144,6 +152,11 @@ export interface MobileDriver {
    * platform cannot.
    */
   setCamera?(picture?: Buffer): Promise<void>
+  /**
+   * Cuts the device off from every network, or puts that back the way it was. Returns once apps are really offline, or
+   * can use the network again. Leave out where the platform cannot.
+   */
+  setOffline?(isOffline: boolean): Promise<void>
   back(): Promise<void>
   home(): Promise<void>
   /** Full-resolution PNG. */
