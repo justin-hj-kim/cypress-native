@@ -24,6 +24,8 @@ const RESTART_AFTER_MS = 700
 /** A launching app draws, then shifts to fit the system bars. It has to hold still this long to count as ready. */
 const LAUNCH_STILL_MS = 250
 const ANIMATION_SETTINGS = ['global window_animation_scale', 'global transition_animation_scale', 'global animator_duration_scale']
+/** With it, no notification slides in for 2 minutes after airplane mode, so setOffline() would change later tests. */
+const COOLDOWN_SETTING = 'system notification_cooldown_enabled'
 const ROTATION_SETTINGS = ['system accelerometer_rotation', 'system user_rotation']
 /** The combined source that most apps use follows these two. */
 const LOCATION_SOURCES = ['gps', 'network']
@@ -41,8 +43,17 @@ const REMOVE_ADDED_FILES = `[ -f ${ADDED_FILES} ] && while IFS= read -r file; do
   `${SCAN} "$file" </dev/null >/dev/null; done <${ADDED_FILES}; rm -f ${ADDED_FILES}`
 /** Kept on the device while its camera sees a picture: how it was held before, in case Cypress crashes. */
 const HELD = '/data/local/tmp/cypress-native-camera'
+const SYSTEM_UI = 'com.android.systemui'
 /** On the device while it is offline: the commands that connect it again, in case nothing else gets to do it. */
 const OFFLINE = '/data/local/tmp/cypress-native-offline'
+/** What Android Studio calls Finger 1, and one that nobody adds. */
+const FINGER = '1'
+const OTHER_FINGER = '9'
+/** A prompt is there before it takes a finger. */
+const PROMPT_MS = 300
+const SHADE_TIMEOUT = 3_000
+/** Before anything opens an app, too: it would open behind them. */
+const CLOSE_SHADE = 'cmd statusbar collapse'
 /** How long Android may take to disconnect, and to connect again: first to mobile data, then to Wi-Fi. */
 const OFFLINE_TIMEOUT = 3_000
 const ONLINE_TIMEOUT = 20_000
@@ -82,6 +93,8 @@ export class AndroidDriver implements MobileDriver {
   private hasFakeLocation = false
   /** How to connect again, and to what, while the device is offline. */
   private online?: { network: Network; restore: string }
+  /** Whose finger touchFingerprint() uses: one that is really on the emulator, or a simulated one. */
+  private fingerprint?: 'real' | 'simulated'
   /** How the screen is turned, in quarter turns, as of the last look. */
   private turns = 0
   /** Holds the picture that the camera sees. The emulator reads it again whenever an app opens the camera. */
@@ -103,26 +116,29 @@ export class AndroidDriver implements MobileDriver {
     await this.restoreSettingsOnExit()
     await this.setCamera() // In case a crash left a picture.
     await this.adb.shell(`[ ! -f ${OFFLINE} ] || sh ${OFFLINE}`) // Or left the device offline.
-    if (!this.options.animations && this.adb.serial!.startsWith('emulator-')) {
-      await this.adb.shell(ANIMATION_SETTINGS.map((name) => `settings put ${name} 0`).join('; '))
+    await this.helper.call('removeLeftoverFingerprint')
+    if (this.adb.serial!.startsWith('emulator-')) {
+      const off = [...(this.options.animations ? [] : ANIMATION_SETTINGS), COOLDOWN_SETTING]
+      await this.adb.shell(`${off.map((name) => `settings put ${name} 0`).join('; ')}; true`) // Older versions may not know all.
     }
   }
 
   async disconnect(): Promise<void> {
     if (this.pictures) await this.setCamera().catch(() => {}) // The emulator may be gone.
+    await this.removeFingerprint().catch(() => {})
     await this.helper?.stop()
   }
 
   private async restoreSettingsOnExit(): Promise<void> {
     // The original values are kept on the device until restored. If a helper is killed before it can do that,
     // animations still read 0, and the next run must not take that for the original.
-    const settings = [...ANIMATION_SETTINGS, ...ROTATION_SETTINGS]
+    const settings = [...ANIMATION_SETTINGS, ...ROTATION_SETTINGS, COOLDOWN_SETTING]
     const saved = '/data/local/tmp/cypress-native-settings'
     const read = settings.map((name) => `settings get ${name}`).join('; ')
     const values = (await this.adb.shell(`[ -s ${saved} ] || { ${read}; } > ${saved}; cat ${saved}`)).split(/\s+/)
     const restore = settings.map((name, i) => (/^[\d.]+$/.test(values[i])
       ? `settings put ${name} ${values[i]}` : `settings delete ${name}`))
-    this.turnBack = restore.slice(ANIMATION_SETTINGS.length).join('; ')
+    this.turnBack = restore.slice(ANIMATION_SETTINGS.length, -1).join('; ')
     await this.runOnExit([...restore, `rm -f ${saved}`].join('; '))
   }
 
@@ -220,7 +236,7 @@ export class AndroidDriver implements MobileDriver {
   }
 
   private async start(activity: string): Promise<void> {
-    const output = await this.adb.shell(`am start -n ${shellQuote(activity)}`)
+    const output = await this.adb.shell(`${CLOSE_SHADE}; am start -n ${shellQuote(activity)}`)
     if (/^Error/m.test(output)) throw new Error(`Could not launch ${activity}: ${output}`)
   }
 
@@ -235,6 +251,7 @@ export class AndroidDriver implements MobileDriver {
       showing = screen.windows.flatMap((window) => (window.root ? [window.root.package] : []))
       // An app may open with a permission prompt in front of it.
       const isShowing = showing.includes(appId) || showing.some((name) => name.endsWith('.permissioncontroller'))
+        || await this.isBehindPrompt(appId, screen)
       if (!isShowing || screen.hash !== hash) stillSince = Date.now()
       else if (Date.now() - stillSince >= LAUNCH_STILL_MS) return
       hash = screen.hash
@@ -254,6 +271,13 @@ export class AndroidDriver implements MobileDriver {
       `On screen: ${showing.join(', ') || 'nothing'}. It may have crashed; check \`adb logcat\`.`)
   }
 
+  /** An app that is locked asks for a fingerprint as it opens. Android then reports only its own prompt, not the app. */
+  private async isBehindPrompt(appId: string, { windows }: HelperSnapshot): Promise<boolean> {
+    if (!windows.some((window) => window.focused && window.root?.package === SYSTEM_UI)) return false
+    const resumed = await this.adb.shell('dumpsys activity activities | grep -i topResumedActivity || true')
+    return resumed.includes(` ${appId}/`)
+  }
+
   private async isRunning(appId: string): Promise<boolean> {
     return (await this.adb.shell(`pidof ${shellQuote(appId)} || true`)) !== ''
   }
@@ -263,7 +287,7 @@ export class AndroidDriver implements MobileDriver {
   }
 
   async openUrl(url: string): Promise<void> {
-    const output = await this.adb.shell(`am start -W -a android.intent.action.VIEW -d ${shellQuote(url)}`, 30_000)
+    const output = await this.adb.shell(`${CLOSE_SHADE}; am start -W -a android.intent.action.VIEW -d ${shellQuote(url)}`, 30_000)
     if (/^Error/m.test(output)) throw new Error(`Could not open ${url}: ${output}`)
   }
 
@@ -354,6 +378,60 @@ export class AndroidDriver implements MobileDriver {
       await sleep(50)
     }
     if (this.pictures) await this.aim(abovePicture(this.turns))
+  }
+
+  async addFingerprint(): Promise<void> {
+    if (this.fingerprint) return
+    // Simulating one deletes those that are really on the device, so never do that.
+    if (await this.helper.call<number>('fingerprints')) {
+      if (!this.adb.serial!.startsWith('emulator-')) {
+        throw new Error('this device has a real fingerprint on it, which a simulated one would delete. Use a device without one, or an emulator')
+      }
+      this.fingerprint = 'real'
+      return
+    }
+    await this.helper.call('addFingerprint')
+    this.fingerprint = 'simulated'
+  }
+
+  async removeFingerprint(): Promise<void> {
+    const { fingerprint } = this
+    this.fingerprint = undefined
+    if (fingerprint === 'simulated') await this.helper.call('removeFingerprint')
+  }
+
+  async touchFingerprint(isMatch: boolean, timeoutMs: number): Promise<void> {
+    if (!this.fingerprint) throw new Error('the device has no fingerprint yet. Call cy.mobile.addFingerprint() first')
+    const deadline = Date.now() + timeoutMs
+    while (!await this.isAskingForFingerprint()) {
+      if (Date.now() > deadline) throw new Error(`no app asked for a fingerprint within ${timeoutMs} ms`)
+      await sleep(50)
+    }
+    await sleep(PROMPT_MS)
+    if (this.fingerprint === 'simulated') {
+      await this.helper.call('touchFingerprint', { match: isMatch })
+      return
+    }
+    await this.console('finger', 'touch', isMatch ? FINGER : OTHER_FINGER)
+    await this.console('finger', 'remove')
+  }
+
+  private async isAskingForFingerprint(): Promise<boolean> {
+    return /^Current operation: .*Authentication/m.test(await this.adb.shell('dumpsys fingerprint'))
+  }
+
+  async openNotifications(): Promise<void> {
+    await this.runOnExit(CLOSE_SHADE)
+    await this.adb.shell('cmd statusbar expand-notifications')
+    const deadline = Date.now() + SHADE_TIMEOUT
+    while ((await this.observe()).focusedRoot === undefined || this.front !== SYSTEM_UI) {
+      if (Date.now() > deadline) throw new Error('the device did not open its notifications')
+      await sleep(50)
+    }
+  }
+
+  async closeNotifications(): Promise<void> {
+    await this.adb.shell(CLOSE_SHADE)
   }
 
   async setOffline(isOffline: boolean): Promise<void> {

@@ -41,6 +41,8 @@ function fakeDriver(screens, extra = {}) {
     copyText: record('copyText'), paste: record('paste'),
     launchApp: record('launchApp'), installApp: record('installApp'), terminateApp: record('terminateApp'), disconnect: record('disconnect'),
     setLocation: record('setLocation'), addFile: record('addFile'), removeAddedFiles: record('removeAddedFiles'), setCamera: record('setCamera'), setOffline: record('setOffline'),
+    addFingerprint: record('addFingerprint'), removeFingerprint: record('removeFingerprint'), touchFingerprint: record('touchFingerprint'),
+    openNotifications: record('openNotifications'), closeNotifications: record('closeNotifications'),
     screenshot: async () => Buffer.from('png'),
     observe: async () => {
       const screen = screens[Math.min(index++, screens.length - 1)]
@@ -803,6 +805,57 @@ test('does not go offline on a device that is connected over the network', async
     await driver.setOffline(false)
     assert.deepEqual(commands, [])
   }
+})
+
+test('takes the fingerprint away and closes the notifications for the next test, where the device can', async () => {
+  const driver = fakeDriver([{ roots: [node()] }])
+  const subject = session(driver)
+  await subject.handle({ op: 'addFingerprint', isolate: 'one' })
+  await subject.handle({ op: 'touchFingerprint', isMatch: false, timeout: 900, isolate: 'one' })
+  await subject.handle({ op: 'openNotifications', isolate: 'one' })
+  await subject.handle({ op: 'back', isolate: 'two' })
+  assert.deepEqual(driver.calls.slice(1, 4), [['addFingerprint'], ['touchFingerprint', false, 900], ['openNotifications']])
+  assert.deepEqual(driver.calls.slice(4).map(([name]) => name).sort(), ['back', 'closeNotifications', 'removeFingerprint'])
+  for (const op of ['addFingerprint', 'touchFingerprint', 'openNotifications']) {
+    const without = session(fakeDriver([{ roots: [node()] }], { [op]: undefined }))
+    assert.match((await without.handle({ op })).message, /does not support it/)
+  }
+})
+
+test('never simulates a fingerprint on a device that has a real one, because that would delete it', async () => {
+  const fingerprints = (serial, count) => {
+    const driver = new AndroidDriver()
+    const calls = []
+    driver.helper = { call: async (op, args) => { calls.push(args ? [op, args.match] : op); return op === 'fingerprints' ? count : true } }
+    driver.adb = {
+      serial, run: async (args) => { calls.push(args.slice(1).join(' ')); return 'OK' },
+      shell: async () => 'Current operation: {[40] a.FingerprintAuthenticationClient, owner=app}, State: 2',
+    }
+    return { driver, calls }
+  }
+  const phone = fingerprints('R58M123', 1)
+  await assert.rejects(phone.driver.addFingerprint(), /real fingerprint on it, which a simulated one would delete/)
+  await phone.driver.removeFingerprint() // What the next test does first.
+  assert.deepEqual(phone.calls, ['fingerprints'])
+
+  const emulator = fingerprints('emulator-5554', 1)
+  await assert.rejects(emulator.driver.touchFingerprint(true, 0), /Call cy.mobile.addFingerprint\(\) first/)
+  await emulator.driver.addFingerprint()
+  await emulator.driver.touchFingerprint(true, 0)
+  await emulator.driver.touchFingerprint(false, 0)
+  await emulator.driver.removeFingerprint()
+  assert.deepEqual(emulator.calls, ['fingerprints', 'finger touch 1', 'finger remove', 'finger touch 9', 'finger remove'])
+
+  const old = fingerprints('R58M123', 0)
+  old.driver.helper.call = async (op) => { if (op === 'fingerprints') return 0; throw new Error('needs Android 12') }
+  await assert.rejects(old.driver.addFingerprint(), /needs Android 12/)
+  await old.driver.removeFingerprint() // Does not fail the next test too.
+
+  const empty = fingerprints('R58M123', 0)
+  await empty.driver.addFingerprint()
+  await empty.driver.touchFingerprint(true, 0)
+  await empty.driver.removeFingerprint()
+  assert.deepEqual(empty.calls, ['fingerprints', 'addFingerprint', ['touchFingerprint', true], 'removeFingerprint'])
 })
 
 test('reads which network apps use', () => {

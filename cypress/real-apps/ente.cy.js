@@ -61,6 +61,18 @@ describe('Ente Auth, a Flutter app', () => {
     expectCode('Scanned', SECRET)
   })
 
+  it('asks for a fingerprint before its lock can be changed', () => {
+    cy.mobile.addFingerprint()
+    cy.mobile.getByRole('button', { name: 'Settings' }).tap()
+    cy.mobile.getByTestId('auth_settings_security').tap()
+    cy.mobile.getByText('App lock').tap()
+    cy.mobile.getByRole('button', { name: 'OK' }).tap()
+    cy.mobile.touchFingerprint({ match: false })
+    cy.mobile.getByText('Not recognized').should('be.visible')
+    cy.mobile.touchFingerprint()
+    cy.mobile.getByRole('switch', { name: 'App lock' }).should('not.be.checked')
+  })
+
   it('speaks French', () => {
     cy.mobile.launchApp({ language: 'fr', clearState: true })
     cy.mobile.getByText('Utiliser sans sauvegardes').tap()

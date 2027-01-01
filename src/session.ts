@@ -218,6 +218,20 @@ export class Session {
         this.undo.set('setOffline', () => driver.setOffline!(false))
         await driver.setOffline(request.isOffline)
         return this.settled()
+      case 'addFingerprint':
+        if (!driver.addFingerprint) throw new Error('this device does not support it')
+        this.undo.set('addFingerprint', () => driver.removeFingerprint!())
+        await driver.addFingerprint()
+        return this.settled()
+      case 'touchFingerprint':
+        if (!driver.touchFingerprint) throw new Error('this device does not support it')
+        await driver.touchFingerprint(request.isMatch, request.timeout)
+        return this.settled()
+      case 'openNotifications':
+        if (!driver.openNotifications) throw new Error('this device does not support it')
+        this.undo.set('openNotifications', () => driver.closeNotifications!())
+        await driver.openNotifications()
+        return this.settled()
       case 'setCamera':
         if (!driver.setCamera) throw new Error('this device does not support it')
         this.undo.set('setCamera', () => driver.setCamera!())

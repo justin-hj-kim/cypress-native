@@ -115,7 +115,8 @@ describe('offline mode', () => {
     cy.mobile.getByText('web: online').should('be.visible')
     cy.mobile.setOffline()
     load('No connection') // At once, without waiting for Android.
-    cy.mobile.getByTestId('network').should('have.text', 'Android: online offline')
+    // Mobile data can take over for an instant while Wi-Fi goes.
+    cy.mobile.getByTestId('network').should((network) => expect(network.text()).to.match(/^Android: online( offline online)* offline$/))
     cy.mobile.getByText('web: offline').should('be.visible')
     cy.mobile.setOffline(false)
     load('Loaded')
@@ -157,5 +158,89 @@ describe('app language', () => {
   it('is back in the language of the device in the next test, also with the data kept', () => {
     cy.mobile.launchApp({ clearState: false })
     expectLanguage('Good morning', 'en-US')
+  })
+})
+
+describe('fingerprint', () => {
+  const open = () => {
+    cy.mobile.launchApp()
+    cy.mobile.openUrl('cypress-native-demo://fingerprint')
+  }
+
+  it('unlocks with the right finger, after a wrong one', () => {
+    cy.mobile.addFingerprint()
+    open()
+    cy.mobile.getByTestId('network').should('have.text', 'Fingerprint: ready')
+    cy.mobile.getByText('Unlock', { exact: true }).tap()
+    cy.mobile.getByText('Unlock the demo').should('be.visible') // Android's own prompt.
+    cy.mobile.touchFingerprint({ match: false })
+    cy.mobile.getByText('Not recognized').should('be.visible')
+    cy.mobile.touchFingerprint()
+    cy.mobile.getByTestId('status').should('have.text', 'Unlocked')
+  })
+
+  it('can turn the prompt down', () => {
+    cy.mobile.addFingerprint()
+    open()
+    cy.mobile.getByText('Unlock', { exact: true }).tap()
+    cy.mobile.getByRole('button', { name: 'Use password' }).tap()
+    cy.mobile.getByTestId('status').should('have.text', 'Asked for the password')
+  })
+
+  it('opens an app that is locked from the start', () => {
+    cy.mobile.addFingerprint()
+    open()
+    cy.mobile.getByText('Ask at every start').tap()
+    cy.mobile.getByTestId('status').should('have.text', 'Will ask')
+    cy.mobile.launchApp()
+    cy.mobile.touchFingerprint()
+    cy.mobile.getByTestId('status').should('have.text', 'Unlocked')
+  })
+
+  it('has no fingerprint in the next test', () => {
+    open()
+    cy.mobile.getByTestId('network').should('have.text', 'Fingerprint: none added')
+  })
+})
+
+describe('notifications', () => {
+  const open = () => {
+    cy.mobile.launchApp()
+    cy.mobile.openUrl('cypress-native-demo://notifications')
+  }
+
+  it('opens the app from a notification, and from a button on it', () => {
+    open()
+    cy.mobile.getByText('News', { exact: true }).tap()
+    cy.mobile.openNotifications()
+    cy.mobile.getByText('Ten new articles').tap()
+    cy.mobile.getByTestId('status').should('have.text', 'Opened quiet')
+    cy.mobile.getByText('Message', { exact: true }).tap()
+    cy.mobile.openNotifications()
+    cy.mobile.getByText('Are you coming?').should('be.visible')
+    cy.mobile.getByText('Details').tap()
+    cy.mobile.getByTestId('status').should('have.text', 'Opened loud-details')
+  })
+
+  it('taps a notification that appears over the app', () => {
+    open()
+    cy.mobile.getByText('Message', { exact: true }).tap()
+    cy.mobile.getByText('Are you coming?').tap() // Android ignores touches on it at first. Commands wait for that.
+    cy.mobile.getByTestId('status').should('have.text', 'Opened loud')
+  })
+
+  it('closes them when the app is opened again, and for the next test', () => {
+    open()
+    cy.mobile.openNotifications()
+    cy.mobile.openUrl('cypress-native-demo://notifications')
+    cy.mobile.getByTestId('status').should('have.text', 'Nothing opened')
+    cy.mobile.openNotifications()
+  })
+
+  it('starts without the notifications of the last test', () => {
+    cy.mobile.launchApp()
+    cy.mobile.getByTestId('email').should('be.visible')
+    cy.mobile.openNotifications()
+    cy.mobile.getByText('Ten new articles', { autoSwipe: false }).should('not.exist')
   })
 })

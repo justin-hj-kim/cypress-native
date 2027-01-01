@@ -157,6 +157,18 @@ export interface MobileDriver {
    * can use the network again. Leave out where the platform cannot.
    */
   setOffline?(isOffline: boolean): Promise<void>
+  /**
+   * Gives the device a fingerprint (or face) that apps can ask for. Must not touch any that someone really added. Leave
+   * out these three where the platform cannot.
+   */
+  addFingerprint?(): Promise<void>
+  /** Does nothing if addFingerprint() was not called. */
+  removeFingerprint?(): Promise<void>
+  /** Waits until an app asks, then answers with the right finger or a wrong one. Throws if none asks in time. */
+  touchFingerprint?(isMatch: boolean, timeoutMs: number): Promise<void>
+  /** Shows the notifications, and returns once they can be read. Leave out both where the platform cannot. */
+  openNotifications?(): Promise<void>
+  closeNotifications?(): Promise<void>
   back(): Promise<void>
   home(): Promise<void>
   /** Full-resolution PNG. */

@@ -196,6 +196,9 @@ Actions fail if something covers the element and it can't be moved clear. Pass `
 | `cy.mobile.addFile(path)` | Puts a file from your project on the device, for the app to pick. Photos and videos go with the camera's, anything else to Downloads. The next test starts without it |
 | `cy.mobile.setCamera(path)` | Shows a picture from your project to the back camera, such as a QR code. Emulators only. See [camera](#camera) |
 | `cy.mobile.setOffline()` | Cuts the device off from every network. `setOffline(false)` connects it again, and so does the next test. See [offline](#offline) |
+| `cy.mobile.addFingerprint()` | Gives the device a fingerprint, for apps that let people sign in with one. The next test starts without it. See [fingerprint](#fingerprint) |
+| `cy.mobile.touchFingerprint()` | Waits until an app asks for a fingerprint, then touches the sensor. `{ match: false }` is a finger the device doesn't know |
+| `cy.mobile.openNotifications()` | Opens the list of notifications, to find and tap them like anything else. See [notifications](#notifications) |
 | `cy.mobile.totp(secret, options?)` | Yields the two-factor code that an authenticator app would show. See [two-factor codes](#two-factor-codes) |
 | `cy.mobile.hideKeyboard()` | Closes the keyboard, if there is one. Presses Back, which reaches only the keyboard. For apps where that doesn't work, pass `{ key: 'enter' }` to tap Done (or Next, or Search) on the keyboard itself, or `{ key: 'escape' }`. Either can also submit a form or leave the screen |
 | `cy.mobile.back()`, `home()` | Presses Back or Home |
@@ -257,6 +260,46 @@ Only the app changes, not the device. Later launches in the same test keep the l
 - **It works like the language setting Android has for each app.** An app that picks its language in another way, such as from your account or the country of your connection, doesn't change.
 - Texts the app has no translation for stay in its default language. Android's own parts, such as permission alerts and the keyboard, stay in the device's language.
 - Find elements by test id where you can, and the same test works in every language.
+
+### Fingerprint
+
+```js
+cy.mobile.addFingerprint()                              // before the app checks for one
+cy.mobile.launchApp()
+cy.mobile.touchFingerprint({ match: false })            // "Not recognized"
+cy.mobile.touchFingerprint()
+```
+
+Nothing has to be set up on the device, not even a PIN. Android's own prompt can be read and tapped too, such as its "Use password" button.
+
+Some apps, banking apps above all, keep a key that only the sensor itself can unlock. They need one more step:
+
+| The app | A simulated finger (default) | A real finger on the emulator |
+|---|---|---|
+| Only asks whether the finger was right | Works | Works |
+| Unlocks a key with it | **Doesn't work.** The prompt closes, but the key stays locked | Works |
+
+To put a real finger on an emulator, once: open its Settings, search for "fingerprint", and follow the steps. Touch the sensor in the emulator's own window, under **Extended controls > Fingerprint**, with **Finger 1**. The plugin sees that it is there, uses it from then on, and never removes it. A test for an app *without* a fingerprint then needs another emulator.
+
+- **A physical device with a real fingerprint is refused**, because simulating one would delete it. Use a device without one. This hasn't been tried on a physical device yet.
+- **Needs Android 12 or newer**, and a device with a fingerprint sensor. Otherwise the command fails and says so.
+- Face unlock isn't supported.
+
+### Notifications
+
+```js
+cy.request('POST', 'https://staging.example.com/send-push', { to: 'ada@example.com' }) // your own server
+cy.mobile.openNotifications()
+cy.mobile.getByText('Your order has shipped').tap()
+```
+
+**The plugin reads and taps notifications, but it can't send one for your app.** Android only lets Google's own service deliver a push message. So let your server send a real one, as it does for your users. Notifications that the app makes itself, such as reminders, just appear.
+
+- A notification that slides over the app can be found and tapped there too. Android ignores touches on it for its first 0.7 seconds, and commands wait for that. It covers what is under it for 5 to 6 seconds. If that is in the way, swipe it off sideways: `cy.mobile.getByText('Ada').swipe('right')`. Not up, because Android then holds back that app's next ones for a while.
+- Newer versions of Android stop sliding notifications in for a while after many of them, and after airplane mode. On emulators, the plugin turns that off during a run and restores it afterwards. On a physical device, use `openNotifications()`, because they are always in the list.
+- A whole notification counts as one button that contains all its texts. For a button on it, use `getByText('Reply')` rather than `getByRole('button', { name: 'Reply' })`, which finds both.
+- The list also shows notifications from other apps and from Android. Your app's own are gone at the start of each test, with the rest of its data.
+- Opening the app or a link closes the list, and so does the next test.
 
 ### Two-factor codes
 
@@ -329,8 +372,10 @@ How each decision is made, why, and where it stops is in [docs/how-it-works.md](
 - `hideKeyboard({ key: 'enter' })` finds the Done key on Google's keyboard. With another keyboard it sends a plain Enter, which may not close it.
 - Tested on emulators only: phones and tablets with Android API 37, on an Apple silicon Mac.
 - An app can see that a location is simulated, and some, such as banking apps, refuse it.
+- In a Flutter app, typing into a field low on the page can fail now and then with "it did not take focus when tapped", when the keyboard opens or closes at that moment. Call `cy.mobile.hideKeyboard()` before it.
+- In some Flutter apps, a switch and its text are one wide element, but only the switch itself reacts to a touch. Taps go to the middle, so they do nothing there (seen in Ente Auth's settings).
 - `cy.mobile.addFile()` doesn't replace a file that was already on the device. It fails, so rename yours.
-- With `testIsolation: false`, a location, added files, a camera picture and offline mode stay until Cypress closes.
+- With `testIsolation: false`, a location, added files, a camera picture, a fingerprint and offline mode stay until Cypress closes.
 - With two apps side by side on a tablet, only the one opened or touched last is searched.
 
 ## Working on this repo

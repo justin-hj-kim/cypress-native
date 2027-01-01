@@ -271,6 +271,36 @@ it('tests the app without a connection', () => {
 })
 ```
 
+## Fingerprint
+
+No PIN and no setup on the device. The next test starts without the fingerprint again. The README lists which apps need more than this.
+
+```js
+it('signs in with a fingerprint', () => {
+  cy.mobile.addFingerprint()                                           // before the app looks for one
+  cy.mobile.openUrl('cypress-native-demo://fingerprint')
+  cy.mobile.getByText('Unlock', { exact: true }).tap()
+  cy.mobile.touchFingerprint({ match: false })                         // a finger that the device does not know
+  cy.mobile.getByText('Not recognized').should('be.visible')
+  cy.mobile.touchFingerprint()                                         // waits until the app asks
+  cy.mobile.getByTestId('status').should('have.text', 'Unlocked')
+})
+```
+
+## Notifications
+
+Real push notifications arrive as they would for your users, so have your server send one, for example with `cy.request()`. Then find it and tap it like anything else. A notification that appears over the app can be tapped there too.
+
+```js
+it('opens the app from a notification', () => {
+  cy.mobile.openUrl('cypress-native-demo://notifications')
+  cy.mobile.getByText('News', { exact: true }).tap()                   // the demo app sends itself one
+  cy.mobile.openNotifications()
+  cy.mobile.getByText('Ten new articles').tap()
+  cy.mobile.getByTestId('status').should('have.text', 'Opened quiet')
+})
+```
+
 ## Language
 
 Only this app changes, not the device. The next test starts in the device's own language again. To run every test in one language, set the `language` option in your config.

@@ -39,6 +39,9 @@ type Operation =
   | { op: 'setLocation'; location: GeoLocation }
   | { op: 'addFile'; path: string }
   | { op: 'setOffline'; isOffline: boolean }
+  | { op: 'addFingerprint' }
+  | { op: 'touchFingerprint'; isMatch: boolean; timeout: number }
+  | { op: 'openNotifications' }
   /** `picture` is a PNG in base64. */
   | { op: 'setCamera'; picture: string }
   | { op: 'back' }

@@ -155,6 +155,24 @@ it('tests the app without a connection', () => {
   cy.mobile.getByTestId('status').should('have.text', 'Loaded')
 })
 
+it('signs in with a fingerprint', () => {
+  cy.mobile.addFingerprint()                                           // before the app looks for one
+  cy.mobile.openUrl('cypress-native-demo://fingerprint')
+  cy.mobile.getByText('Unlock', { exact: true }).tap()
+  cy.mobile.touchFingerprint({ match: false })                         // a finger that the device does not know
+  cy.mobile.getByText('Not recognized').should('be.visible')
+  cy.mobile.touchFingerprint()                                         // waits until the app asks
+  cy.mobile.getByTestId('status').should('have.text', 'Unlocked')
+})
+
+it('opens the app from a notification', () => {
+  cy.mobile.openUrl('cypress-native-demo://notifications')
+  cy.mobile.getByText('News', { exact: true }).tap()                   // the demo app sends itself one
+  cy.mobile.openNotifications()
+  cy.mobile.getByText('Ten new articles').tap()
+  cy.mobile.getByTestId('status').should('have.text', 'Opened quiet')
+})
+
 it('starts the app in another language', () => {
   cy.mobile.launchApp({ language: 'fr' })
   cy.mobile.openUrl('cypress-native-demo://language')

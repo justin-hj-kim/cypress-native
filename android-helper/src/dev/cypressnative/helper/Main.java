@@ -39,7 +39,7 @@ public final class Main {
         Looper.prepareMainLooper();
         Device device = new Device();
         LocalServerSocket server = new LocalServerSocket(socketName);
-        startOrphanWatchdog();
+        startOrphanWatchdog(device);
         startRepeating();
         System.out.println("READY");
         while (true) {
@@ -55,10 +55,10 @@ public final class Main {
         }
     }
 
-    private static void startOrphanWatchdog() {
+    private static void startOrphanWatchdog(Device device) {
         Thread watchdog = new Thread(() -> {
             while (clients.get() > 0 || SystemClock.uptimeMillis() < exitAt) SystemClock.sleep(250);
-            exit();
+            exit(device);
         });
         watchdog.setDaemon(true);
         watchdog.start();
@@ -83,8 +83,13 @@ public final class Main {
         Runtime.getRuntime().exec(new String[] {"sh", "-c", command}).waitFor();
     }
 
-    private static void exit() {
+    private static void exit(Device device) {
         repeatCommand = "";
+        try {
+            device.cleanUp();
+        } catch (Exception e) {
+            System.err.println("Could not remove the fingerprint: " + e);
+        }
         try {
             if (restoreCommand != null) run(restoreCommand);
         } catch (Exception e) {
@@ -124,7 +129,7 @@ public final class Main {
                 repeatCommand = request.getString("command");
                 response.put("result", true);
             } else if (op.equals("shutdown")) {
-                exit();
+                exit(device);
             } else {
                 synchronized (device) {
                     response.put("result", device.run(op, request));

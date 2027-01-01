@@ -89,6 +89,7 @@ Key presses go to whatever has the focus, so typing into the wrong field looks l
 - `Session.hiddenIn` decides that the field is hidden, and not gone: the keyboard covers the spot that was tapped, the page that held the field is still there, and no other field has the focus. Anything else fails as before.
 - It then uses keys only, because nothing else reaches a field that Android doesn't list. Ctrl+End puts the cursor last, and clearing is one Backspace for each character. Ctrl+A is no use here: Ente's fields ignored it.
 - Afterwards it swipes the page so that the field shows again and the test can check it. In Flutter that usually closes the keyboard.
+- **Known gap:** if the page moves at the very moment of the tap, the keyboard doesn't cover the spot that was tapped, and the command fails with "it did not take focus when tapped". Seen in Ente Auth's form with two such fields in a row, about once in 40 tries.
 
 **An element that was gone for a moment comes back as a new page element.** So commands hand on whatever stands for it now (`currentElement` in `mirror.ts`). Otherwise `.clear().type()` fails with Cypress's message about a detached element.
 
@@ -222,7 +223,7 @@ Pictures that can be tapped count as buttons in every app, not only in Flutter.
   - Nothing depends on these times. On a slow device the note can be missing or mistaken, but the test does the same either way. **Never turn it into a second tap:** a slow app may still be handling the first.
 - **`uninstallApp()`, `terminateApp()` and `launchApp()`** use the `appId` option when they get no app id, never whichever app is on the screen.
 
-## Location, files, camera, offline, language and two-factor codes
+## Location, files, camera, offline, language, fingerprint, notifications and two-factor codes
 
 - **What a test changes on the device is undone when the next test starts** (`Session.startTest`), and when Cypress ends, even by a crash (`AndroidDriver.runOnExit`: the helper on the device does it). Anything new that changes the device has to do both. The camera is the one exception, see below.
 - **`setLocation()`** stands in for the device's `gps` and `network` sources, through Android's own mock locations. The combined source that most apps use follows those two. The helper repeats the location every second, because an app that starts listening later never hears of one that was reported once. Android marks it as simulated, and apps can check that. The emulator's own `geo fix` isn't marked, but works on emulators only, and there is no way to read the old location to put it back. What a server works out from the device's IP address isn't touched. That needs a VPN or proxy.
@@ -243,6 +244,17 @@ Pictures that can be tapped count as buttons in every app, not only in Flutter.
   - `adb` reaches an emulator and a device on a cable without the network. Over Wi-Fi it doesn't, so the command refuses.
   - The commands that undo it are also kept in a file on the device. If even the helper is killed, the next run uses them. Otherwise, all later tests would quietly run offline.
 - **`language`** uses the setting that Android 13 and newer have for each app (`cmd locale set-app-locales`). It is set after the app's data is wiped, because wiping it resets the language too. Android takes any nonsense without an error, so `src/language.ts` checks the code first. Apps that were never given a language by a test are left alone, so a language that someone chose by hand stays.
+- **`addFingerprint()`** uses the interface that Android has to test its own fingerprint code (`FingerprintManager.createTestSession`, in `Fingerprint.java`). `adb` is allowed to, and it needs no PIN and no screens in Settings. Android then believes that a finger was added and recognized.
+  - **Cleaning up a simulated finger deletes real ones too.** So the plugin never simulates one where a real one exists. On an emulator it uses the real one instead, through the emulator's own sensor (`finger touch 1`; a wrong one is 9). On a physical device it refuses.
+  - A key that only the sensor can unlock stays locked with a simulated finger, because secure hardware has to confirm a real reading. The emulator's own sensor does confirm it.
+  - The id of the simulated finger is kept in a file on the device. If the helper is killed, the next run removes that finger, but only if it is still the only one. So a finger that someone adds in between is safe.
+  - Afterwards, Android thinks that a real finger got lost and shows a notification, "Set up Fingerprint Unlock again". It slid over the app in the next test and caught its taps. The helper dismisses that one notification, which takes about 0.3 seconds.
+- **`touchFingerprint()`** waits until Android says that an app is asking (`dumpsys fingerprint`). A touch before that would be lost.
+- **A locked app counts as opened** when Android says it is the active one and one of Android's own windows is in front of it. While a fingerprint prompt shows, Android reports only the prompt, so `launchApp()` used to wait 20 seconds and then fail.
+- **Android's own windows** are read if they have the focus (the fingerprint prompt, the open list of notifications), and so is a notification that slides over the app. The bars at the edges aren't, because their clock and battery would be on every screen. That notification is recognized by an id that is part of Android (`android:id/status_bar_latest_event_content`), so custom layouts may be missed.
+- **A notification that slides in is disabled for its first 0.8 seconds.** Android ignores touches on it for about 0.7 seconds, so that nobody taps one by accident. Measured on all three emulators: taps up to 0.6 seconds after it appeared did nothing, and from 0.8 seconds on they all worked. Actions wait for an element to be enabled anyway, so there is still only one tap.
+- **Android's "notification cooldown" is off on emulators during a run**, and restored afterwards like the animations. With it on, no notification slides in for about 2 minutes after airplane mode, so a test with `setOffline()` changed the tests after it. Seen with and without the setting on two emulators.
+- **Sending a push message to an app isn't possible from outside.** It takes a permission that only Google's own service has, not even `adb`. On emulator images without the Play Store, `adb root` might allow it. That wasn't tried, and it wouldn't work on physical devices.
 - **A space that keeps words on one line counts as a space** in `getByText()` and the others. French has one before "!" and it looks like any other, so a test written from what is on the screen failed. `cy.contains()` does the same. Assertions such as `have.text` still compare the exact characters.
 - **A plain text can say that it is editable.** Android's `TextView` does once an app has added something to its text. The helper only believes it if the text can also get the focus. Otherwise it became a text field in Cypress, and `have.text` found nothing.
 - **`totp()`** runs in Node and follows RFC 6238. The secret never appears in the Cypress log or in an error.
@@ -280,6 +292,8 @@ It always does this, because the plugin can't tell whether the picture is there:
 | Camera | The demo app in 4:3 and 16:9, upright and on its side, on a phone and a tablet. Ente Auth scans QR codes from it on both, also one of 388 characters. Not tried: taking a photo in an app, web pages that use the camera, and other emulator versions than 37.3 |
 | Offline | The demo app on a phone and a tablet, including a web page inside it, and Wikipedia's search on a phone. Runs killed halfway left both devices online again. Going offline also works where Wi-Fi stays on in airplane mode, in about 3 seconds. Not tried: physical devices |
 | Language | French and Arabic in Wikipedia, Joplin, Ente Auth and LocalSend, so native, React Native and Flutter. Brazilian Portuguese too in the demo app |
+| Fingerprint | The demo app on two phones and a tablet: right and wrong finger, "Use password", and an app that is locked from the start. Ente Auth on a phone and the tablet, and by hand on the tablet with its lock on. A real finger on one emulator, also for a key that only the sensor can unlock. Runs killed halfway left no finger behind. Joplin has a fingerprint setting, but never asked, not even with a real finger and a PIN. Not tried: physical devices, which should work from Android 12 on |
+| Notifications | The demo app's own, on two phones and a tablet: from the list, from a button on one, and as it slides in. No real push message yet |
 | Two-factor codes | The values in RFC 6238, and the codes that Ente Auth shows: SHA1, SHA256 and SHA512, 6 and 8 digits, 30 and 60 seconds. No login to a real service yet |
 | Not tested | Other Android versions, physical devices, foldables, apps in floating windows, iOS |
 
@@ -290,7 +304,7 @@ It always does this, because the plugin can't tell whether the picture is there:
 - Prove a new test by watching it fail on the old code.
 - Run changes to swiping, lists or rotation on a tablet too. Create one in Android Studio > Device Manager, and choose it with `ANDROID_SERIAL=emulator-5556 npm run cy:run`. Without one, a second phone emulator can pass for an upright tablet: `adb -s emulator-5556 shell "wm size 1600x2560; wm density 320"`, and `wm size reset; wm density reset` afterwards.
 - Tests must not count on how much fits on the screen. A carousel that has to be swiped on a phone can fit on a tablet.
-- `demo-app/` has the awkward screens, opened by link: `page`, `feed`, `web`, `web?inner`, `panes`, `floating`, `location`, `files`, `camera`, `network` and `language`. Add one when you find a layout that breaks.
+- `demo-app/` has the awkward screens, opened by link: `page`, `feed`, `web`, `web?inner`, `panes`, `floating`, `location`, `files`, `camera`, `network`, `language`, `fingerprint` and `notifications`. Add one when you find a layout that breaks.
 - Every example in [examples.md](examples.md) is a test in `cypress/e2e/examples.cy.js`, and a unit test compares the two.
 - Rebuild after changing Java: `npm run build:helper` or `npm run build:demo`.
 - Stop extra emulators when you're done. With several running, a plain `npm run cy:open` doesn't know which to use.

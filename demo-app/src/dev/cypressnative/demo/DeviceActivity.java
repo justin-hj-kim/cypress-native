@@ -17,7 +17,16 @@ import android.location.Location;
 import android.location.LocationManager;
 import android.media.Image;
 import android.media.ImageReader;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
 import android.net.ConnectivityManager;
+import android.os.CancellationSignal;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 import android.net.Network;
 import android.net.Uri;
 import android.os.Bundle;
@@ -39,6 +48,9 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
 import java.util.Locale;
 
 /**
@@ -47,7 +59,9 @@ import java.util.Locale;
  * files (picks a photo or a document, and shows its name and size),
  * camera (what the back camera sees, with the colors of the picture in it. Add ?wide for 16:9),
  * network (what Android says, each change of it, and whether the computer's port in ?port can be reached),
- * language (a translated text, and what the code and a web page take for the language).
+ * language (a translated text, and what the code and a web page take for the language),
+ * fingerprint (asks for one, with and without a key that only the sensor can unlock, now or at every start),
+ * notifications (sends a loud and a quiet one, and shows which was tapped).
  */
 public class DeviceActivity extends Activity {
     private LinearLayout column;
@@ -64,6 +78,8 @@ public class DeviceActivity extends Activity {
             case "camera": camera(); break;
             case "network": network(); break;
             case "language": language(); break;
+            case "fingerprint": fingerprint(); break;
+            case "notifications": notifications(); break;
             default: files();
         }
     }
@@ -167,6 +183,100 @@ public class DeviceActivity extends Activity {
         web.loadDataWithBaseURL("https://demo.invalid/", "<p id=web></p><script>const show = () => document.getElementById('web').textContent = "
                 + text + "; show(); " + more + "</script>", "text/html", "utf-8", null);
         column.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
+    // ---- Fingerprint ----
+
+    private void fingerprint() {
+        int can = getSystemService(BiometricManager.class).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG);
+        text(R.id.network).setText(can == BiometricManager.BIOMETRIC_SUCCESS ? "Fingerprint: ready"
+                : can == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ? "Fingerprint: none added" : "Fingerprint: not possible (" + can + ")");
+        status = text(R.id.status);
+        status.setText("Locked");
+        Button plain = unlock("Unlock", false);
+        unlock("Unlock the key", true);
+        Button lock = new Button(this);
+        lock.setText("Ask at every start");
+        lock.setAllCaps(false);
+        lock.setOnClickListener(view -> {
+            getSharedPreferences("lock", MODE_PRIVATE).edit().putBoolean("locked", true).commit();
+            status.setText("Will ask");
+        });
+        column.addView(lock);
+        if (getIntent().getData().getQueryParameter("ask") != null) plain.post(plain::performClick);
+    }
+
+    /** True if the app was told to ask for a fingerprint whenever it starts. */
+    static boolean askIfLocked(Activity activity) {
+        if (!activity.getSharedPreferences("lock", MODE_PRIVATE).getBoolean("locked", false)) return false;
+        activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("cypress-native-demo://fingerprint?ask=1")));
+        activity.finish();
+        return true;
+    }
+
+    /** With a key, the device itself has to confirm the fingerprint, as in banking apps. Without, the app is only told. */
+    private Button unlock(String name, boolean withKey) {
+        Button button = new Button(this);
+        button.setText(name);
+        button.setAllCaps(false);
+        button.setOnClickListener(view -> {
+            try {
+                Cipher cipher = withKey ? lockedCipher() : null;
+                BiometricPrompt prompt = new BiometricPrompt.Builder(this).setTitle("Unlock the demo").setNegativeButton("Use password", getMainExecutor(),
+                        (dialog, which) -> status.setText("Asked for the password")).build();
+                BiometricPrompt.AuthenticationCallback callback = new BiometricPrompt.AuthenticationCallback() {
+                    @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                        try {
+                            if (withKey) result.getCryptoObject().getCipher().doFinal("secret".getBytes());
+                            status.setText(withKey ? "Key unlocked" : "Unlocked");
+                        } catch (Exception e) { status.setText("The key stays locked: " + e.getMessage()); }
+                    }
+                    @Override public void onAuthenticationFailed() { status.setText("Not recognized"); }
+                    @Override public void onAuthenticationError(int code, CharSequence text) { status.setText("Error " + code + ": " + text); }
+                };
+                if (withKey) prompt.authenticate(new BiometricPrompt.CryptoObject(cipher), new CancellationSignal(), getMainExecutor(), callback);
+                else prompt.authenticate(new CancellationSignal(), getMainExecutor(), callback);
+            } catch (Exception e) { status.setText("No key: " + e.getMessage()); }
+        });
+        column.addView(button);
+        return button;
+    }
+
+    private static Cipher lockedCipher() throws Exception {
+        KeyGenerator generator = KeyGenerator.getInstance("AES", "AndroidKeyStore");
+        generator.init(new KeyGenParameterSpec.Builder("demo", KeyProperties.PURPOSE_ENCRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setUserAuthenticationRequired(true).build());
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, generator.generateKey());
+        return cipher;
+    }
+
+    // ---- Notifications ----
+
+    /** Opened from a notification, the link has ?opened=<what was tapped>. */
+    private void notifications() {
+        status = text(R.id.status);
+        String opened = getIntent().getData().getQueryParameter("opened");
+        status.setText(opened == null ? "Nothing opened" : "Opened " + opened);
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel("loud", "Messages", NotificationManager.IMPORTANCE_HIGH));
+        manager.createNotificationChannel(new NotificationChannel("quiet", "News", NotificationManager.IMPORTANCE_LOW));
+        for (String channel : new String[] {"loud", "quiet"}) {
+            Button button = new Button(this);
+            button.setText("loud".equals(channel) ? "Message" : "News");
+            button.setAllCaps(false);
+            button.setOnClickListener(view -> view.postDelayed(() -> manager.notify(channel.hashCode(), new Notification.Builder(this, channel)
+                    .setSmallIcon(android.R.drawable.ic_dialog_email).setContentTitle("loud".equals(channel) ? "Ada" : "Daily news")
+                    .setContentText("loud".equals(channel) ? "Are you coming?" : "Ten new articles").setAutoCancel(true)
+                    .setContentIntent(link(channel)).addAction(new Notification.Action.Builder(null, "Details", link(channel + "-details")).build())
+                    .build()), 500));
+            column.addView(button);
+        }
+    }
+
+    private PendingIntent link(String opened) {
+        return PendingIntent.getActivity(this, opened.hashCode(), new Intent(Intent.ACTION_VIEW,
+                Uri.parse("cypress-native-demo://notifications?opened=" + opened), this, DeviceActivity.class), PendingIntent.FLAG_IMMUTABLE);
     }
 
     // ---- Camera ----

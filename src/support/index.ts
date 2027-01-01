@@ -61,6 +61,12 @@ export interface MobileCommands {
   setCamera(path: string): Cypress.Chainable<void>
   /** Cuts the device off from every network, or connects it again with `false`. The next test starts online. */
   setOffline(isOffline?: boolean): Cypress.Chainable<void>
+  /** Gives the device a fingerprint, for apps that let people sign in with one. The next test starts without it. */
+  addFingerprint(): Cypress.Chainable<void>
+  /** Waits until an app asks for a fingerprint, then touches the sensor. `{ match: false }` is a finger it doesn't know. */
+  touchFingerprint(options?: { match?: boolean; timeout?: number }): Cypress.Chainable<void>
+  /** Opens the list of notifications, to find and tap them like anything else. */
+  openNotifications(): Cypress.Chainable<void>
   /** Yields the code that an authenticator app would show for this secret. */
   totp(secret: string, options?: TotpOptions): Cypress.Chainable<string>
   back(): Cypress.Chainable<void>
@@ -436,6 +442,10 @@ const mobile: MobileCommands = {
   setLocation: (location) => request('setLocation', `${location?.latitude}, ${location?.longitude}`, { op: 'setLocation', location: location ?? {} }),
   addFile: (path) => request('addFile', path, { op: 'addFile', path }),
   setOffline: (isOffline = true) => request('setOffline', String(isOffline), { op: 'setOffline', isOffline }),
+  addFingerprint: () => request('addFingerprint', '', { op: 'addFingerprint' }),
+  touchFingerprint: ({ match = true, timeout = Cypress.config('defaultCommandTimeout') } = {}) =>
+    request('touchFingerprint', match ? '' : 'wrong finger', { op: 'touchFingerprint', isMatch: match, timeout }),
+  openNotifications: () => request('openNotifications', '', { op: 'openNotifications' }),
   setCamera: (path) => request('setCamera', path, { op: 'setCamera', picture: '' }),
   totp: (secret, options) => cy.mobileTotp(secret, options),
   back: () => request('back', '', { op: 'back' }),

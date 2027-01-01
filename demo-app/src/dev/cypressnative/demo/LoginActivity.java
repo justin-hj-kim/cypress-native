@@ -19,6 +19,7 @@ public class LoginActivity extends Activity implements TextWatcher {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (DeviceActivity.askIfLocked(this)) return;
         setContentView(R.layout.login);
         email = findViewById(R.id.email);
         password = findViewById(R.id.password);

@@ -42,6 +42,11 @@ final class Device {
     private static final int SWIPE_START_DP = 9;
 
     private final UiAutomation ui;
+    /** A notification that appears over the app ignores touches for its first 0.7 seconds, so until then it is disabled. */
+    private static final int BANNER_MS = 800;
+    private String banner;
+    private long bannerSince;
+    private final Fingerprint fingerprint = new Fingerprint();
     private final Method sourceId = AccessibilityNodeInfo.class.getMethod("getSourceNodeId");
 
     Device() throws Exception {
@@ -80,9 +85,19 @@ final class Device {
             case "paste": return focusedField().performAction(AccessibilityNodeInfo.ACTION_PASTE);
             case "rotate": return rotate(args.getBoolean("landscape"));
             case "back": return ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+            case "fingerprints": return fingerprint.count();
+            case "addFingerprint": fingerprint.add(); return true;
+            case "touchFingerprint": fingerprint.touch(args.getBoolean("match")); return true;
+            case "removeLeftoverFingerprint": fingerprint.removeLeftover(); return true;
+            case "removeFingerprint": fingerprint.remove(); return true;
             case "home": return ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
             default: throw new IllegalArgumentException("Unknown op " + op);
         }
+    }
+
+    /** Before the helper leaves. */
+    void cleanUp() throws Exception {
+        if (fingerprint.isAdded()) fingerprint.remove();
     }
 
     // ---- Reading the screen ----
@@ -95,10 +110,12 @@ final class Device {
 
         JSONArray windows = new JSONArray();
         boolean keyboard = false;
+        String shownBanner = null;
         for (AccessibilityWindowInfo window : ui.getWindows()) {
             boolean isKeyboard = window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD;
             boolean isApp = window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION;
-            if (!isKeyboard && !isApp) continue;
+            AccessibilityNodeInfo root = isApp ? window.getRoot() : isKeyboard ? null : systemRoot(window);
+            if (!isKeyboard && !isApp && root == null) continue;
             keyboard |= isKeyboard;
             JSONObject json = new JSONObject();
             json.put("id", window.getId());
@@ -106,11 +123,16 @@ final class Device {
             json.put("type", isKeyboard ? "keyboard" : "app");
             putFlag(json, "focused", window.isFocused());
             putBounds(json, window);
-            AccessibilityNodeInfo root = isApp ? window.getRoot() : null;
             if (root != null) json.put("root", serialize(root));
+            if (!isKeyboard && !isApp && !window.isFocused()) {
+                shownBanner = idOf(root);
+                if (!shownBanner.equals(banner)) bannerSince = SystemClock.uptimeMillis();
+                if (SystemClock.uptimeMillis() - bannerSince < BANNER_MS) disable(json.getJSONObject("root"));
+            }
             windows.put(json);
         }
 
+        banner = shownBanner;
         JSONObject result = new JSONObject();
         String hash = Integer.toHexString(windows.toString().hashCode());
         result.put("hash", hash);
@@ -122,6 +144,38 @@ final class Device {
             result.put("image", screenshot(imageScale));
         }
         return result;
+    }
+
+    /**
+     * What to read of a window that belongs to Android itself: all of it when it has the focus, such as a fingerprint
+     * prompt or the open notifications, and a notification that shows on top of the app. Not the bars at the edges,
+     * whose clock and battery would be on every screen.
+     */
+    private AccessibilityNodeInfo systemRoot(AccessibilityWindowInfo window) throws Exception {
+        if (window.getType() != AccessibilityWindowInfo.TYPE_SYSTEM) return null;
+        if (window.isFocused()) return window.getRoot();
+        Rect bounds = new Rect();
+        window.getBoundsInScreen(bounds);
+        if (bounds.width() >= display("logicalWidth") || bounds.height() >= display("logicalHeight")) return null;
+        // Its window also holds the closed list, so take only the notification.
+        return notification(window.getRoot());
+    }
+
+    /** The outermost element that can be tapped around a notification's content. Null if there is none. */
+    private static AccessibilityNodeInfo notification(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if ("android:id/status_bar_latest_event_content".equals(node.getViewIdResourceName())) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo found = notification(node.getChild(i));
+            if (found != null) return node.isClickable() ? node : found;
+        }
+        return null;
+    }
+
+    private static void disable(JSONObject node) throws JSONException {
+        node.put("disabled", true);
+        JSONArray children = node.optJSONArray("children");
+        for (int i = 0; children != null && i < children.length(); i++) disable(children.getJSONObject(i));
     }
 
     private JSONObject serialize(AccessibilityNodeInfo node) throws JSONException {
