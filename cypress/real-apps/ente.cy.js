@@ -55,4 +55,9 @@ describe('Ente Auth, a Flutter app', () => {
     link('Sha256', SECRET, { algorithm: 'SHA256', period: 60 })
     expectCode('Sha256', SECRET, { algorithm: 'SHA256', period: 60 })
   })
+  it('scans the QR code of an account', () => {
+    cy.mobile.setCamera('cypress/fixtures/qr.png')
+    cy.mobile.getByRole('button', { name: 'Scan a QR code' }).tap()
+    expectCode('Scanned', SECRET)
+  })
 })

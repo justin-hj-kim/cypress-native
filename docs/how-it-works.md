@@ -219,16 +219,41 @@ Pictures that can be tapped count as buttons in every app, not only in Flutter.
   - Nothing depends on these times. On a slow device the note can be missing or mistaken, but the test does the same either way. **Never turn it into a second tap:** a slow app may still be handling the first.
 - **`uninstallApp()`, `terminateApp()` and `launchApp()`** use the `appId` option when they get no app id, never whichever app is on the screen.
 
-## Location, files and two-factor codes
+## Location, files, camera and two-factor codes
 
-- **What a test changes on the device is undone when the next test starts** (`Session.startTest`), and when Cypress ends, even by a crash (`AndroidDriver.runOnExit`: the helper on the device does it). Anything new that changes the device has to do both.
+- **What a test changes on the device is undone when the next test starts** (`Session.startTest`), and when Cypress ends, even by a crash (`AndroidDriver.runOnExit`: the helper on the device does it). Anything new that changes the device has to do both. The camera is the one exception, see below.
 - **`setLocation()`** stands in for the device's `gps` and `network` sources, through Android's own mock locations. The combined source that most apps use follows those two. The helper repeats the location every second, because an app that starts listening later never hears of one that was reported once. Android marks it as simulated, and apps can check that. The emulator's own `geo fix` isn't marked, but works on emulators only, and there is no way to read the old location to put it back. What a server works out from the device's IP address isn't touched. That needs a VPN or proxy.
 - **`addFile()`** copies the file, then asks Android to list it. It writes down what it added in a list on the device, and removes only that. The date is set to now, so the file comes first in pickers.
   - On a device without any photos, Android's file picker remembers that there are none. If it runs in the background while the first photo arrives, it goes on leaving photos out. So the plugin ends it first, only if it is in the background.
   - The photo picker shows no file names, only "Photo taken on" and a date. The file picker shows names.
+- **`setCamera()`** uses the virtual room that an emulator's back camera films (`src/android/virtual-room.ts`). The emulator's console can put a picture on the wall or on the table (`virtualscene-image`). The one on the table is used, because a chair hides a corner of the other.
+  - The console can't move the camera, but it plays recordings of movements. So the plugin writes one in the same format that holds only a position, right above the table, and plays it. This needs no access token, unlike the emulator's gRPC interface.
+  - The camera turns with the screen, also on `rotate()`, so that the picture is upright. If an app forces another orientation itself, it isn't. Looking straight down, this never changes which way gravity pulls, so the screen doesn't turn along.
+  - It stays 2.4 meters above the table, so that the picture takes up about 40% of the width. Many scanners only read a window in the middle: from closer by, Ente Auth scanned a QR code on a phone, but not on a tablet. It also keeps all of the picture in view for 16:9, where the emulator cuts a quarter off one side only.
+  - The browser opens the picture and paints it on a white square first (`src/support/picture.ts`). The emulator shows transparent parts as black, which hides many QR codes. It also answers "OK" to a file it can't read, and then shows black.
+  - The emulator reads the file again each time an app opens the camera, so it is kept until the picture goes.
+  - That reading sometimes goes wrong, so the picture is sent again once the camera is open. See [the black square](#the-black-square-why-the-camera-picture-is-sent-again).
+  - Afterwards, the room is empty again and the device is held the way it was. Where its camera stood in the room can't be read, so it goes back to where emulators start. The device can't run the emulator's console, so after a crash the next run does this instead.
 - **`totp()`** runs in Node and follows RFC 6238. The secret never appears in the Cypress log or in an error.
 - **Touches say that they are a finger** (`Device.java`). Without that, Android's file picker ignored every tap on a file, without an error.
 - **After an update that asks for more permissions**, Android can leave the new ones out of an app's list of answers until something answers them. `permissions.ts` therefore also reads what the app asks for.
+
+### The black square: why the camera picture is sent again
+
+**What we saw.** On the tablet emulator, Ente Auth's scanner was sometimes stuck: 3 of 6 runs of its suite. The room and the table were sharp, but a solid black square lay where the QR code should be, for as long as the camera stayed open. In the demo app, the table was sometimes empty instead. The picture file was fine, and the emulator had answered "OK".
+
+**What causes it.** The emulator loads the picture at the moment an app opens the camera, and now and then that fails. Why isn't known, as it happens inside the emulator. It was only seen on the tablet, which draws with the computer's graphics chip. A phone emulator that does so too never showed it. Sending a picture while the camera is already open never failed, in 164 tries on the two.
+
+**What the plugin does** (`resendWhenOpened` in `src/android/android-driver.ts`):
+
+1. `setCamera()` sends the picture right away. That is enough if the camera is open already, and most of the time if it isn't.
+2. While a picture is set, the plugin follows Android's camera log (`logcat -s CameraService`), which has a line for each time an app opens a camera.
+3. It sends the same picture again 0.3 and 1.2 seconds after that line. The second time is for a computer that is slow to open the camera. If the picture was fine, nothing changes.
+4. It stops when the test sets another picture or the next test starts.
+
+It always does this, because the plugin can't tell whether the picture is there: the emulator doesn't say, and apps such as Ente Auth block screenshots. It only repeats what the test asked for and never touches the app.
+
+**How it was checked.** Both faults were forced, 24 times with and 24 times without this. Without it, the picture came back once. With it, it came back every time, within half a second. Ente Auth's suite then passed 6 of 6 times on the tablet. So an app can see a black square or an empty table for up to half a second. A test that takes a photo right after the camera opens should wait for a second first.
 
 ## What has been tested
 
@@ -241,6 +266,7 @@ Pictures that can be tapped count as buttons in every app, not only in Flutter.
 | React Native | Joplin 3.7.15 (React Native 0.86) only: notes, a web editor, settings, dialogs and a side menu. No long React Native feed yet. Bluesky was opened too, but shows nothing without an account |
 | Flutter | Ente Auth 4.4.27 and LocalSend 1.19.1 only: forms, menus, dialogs, tabs, settings, a very long page and turning the device. No maps, games, or web pages inside a Flutter app |
 | Location, files | The demo app on phones and a tablet, with Android's photo and file pickers. No real app yet |
+| Camera | The demo app in 4:3 and 16:9, upright and on its side, on a phone and a tablet. Ente Auth scans QR codes from it on both, also one of 388 characters. Not tried: taking a photo in an app, web pages that use the camera, and other emulator versions than 37.3 |
 | Two-factor codes | The values in RFC 6238, and the codes that Ente Auth shows: SHA1, SHA256 and SHA512, 6 and 8 digits, 30 and 60 seconds. No login to a real service yet |
 | Not tested | Other Android versions, physical devices, foldables, apps in floating windows, iOS |
 
@@ -251,7 +277,7 @@ Pictures that can be tapped count as buttons in every app, not only in Flutter.
 - Prove a new test by watching it fail on the old code.
 - Run changes to swiping, lists or rotation on a tablet too. Create one in Android Studio > Device Manager, and choose it with `ANDROID_SERIAL=emulator-5556 npm run cy:run`. Without one, a second phone emulator can pass for an upright tablet: `adb -s emulator-5556 shell "wm size 1600x2560; wm density 320"`, and `wm size reset; wm density reset` afterwards.
 - Tests must not count on how much fits on the screen. A carousel that has to be swiped on a phone can fit on a tablet.
-- `demo-app/` has the awkward screens, opened by link: `page`, `feed`, `web`, `web?inner`, `panes`, `floating`, `location` and `files`. Add one when you find a layout that breaks.
+- `demo-app/` has the awkward screens, opened by link: `page`, `feed`, `web`, `web?inner`, `panes`, `floating`, `location`, `files` and `camera`. Add one when you find a layout that breaks.
 - Every example in [examples.md](examples.md) is a test in `cypress/e2e/examples.cy.js`, and a unit test compares the two.
 - Rebuild after changing Java: `npm run build:helper` or `npm run build:demo`.
 - Stop extra emulators when you're done. With several running, a plain `npm run cy:open` doesn't know which to use.

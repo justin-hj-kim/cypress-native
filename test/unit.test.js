@@ -1,5 +1,6 @@
-const { test } = require('node:test')
+const { describe, it } = require('node:test')
 const { readFileSync } = require('node:fs')
+const { EventEmitter } = require('node:events')
 const assert = require('node:assert/strict')
 const { freshTotp, totp } = require('../dist/totp')
 const { Session } = require('../dist/session')
@@ -9,9 +10,14 @@ const { startServer } = require('../dist/server')
 const { shellQuote } = require('../dist/android/adb')
 const { AndroidDriver } = require('../dist/android/android-driver')
 const { toMobileNode, toMobileTree } = require('../dist/android/nodes')
+const { abovePicture, recording, startPose } = require('../dist/android/virtual-room')
 const { permissionCommands } = require('../dist/android/permissions')
 const { matches, describe: describeLocator } = require('../dist/locator')
 const { parseKeys } = require('../dist/support/keys')
+
+// Many of these wait for real, so they run side by side.
+const tests = []
+const test = (...args) => tests.push(args)
 
 const node = (overrides = {}) => ({
   id: '1-a', nativeType: 'x', enabled: true, visible: true, focused: false, password: false,
@@ -31,7 +37,7 @@ function fakeDriver(screens, extra = {}) {
     reveal: async (id) => { calls.push(['reveal', id]); return false },
     copyText: record('copyText'), paste: record('paste'),
     launchApp: record('launchApp'), installApp: record('installApp'), terminateApp: record('terminateApp'), disconnect: record('disconnect'),
-    setLocation: record('setLocation'), addFile: record('addFile'), removeAddedFiles: record('removeAddedFiles'),
+    setLocation: record('setLocation'), addFile: record('addFile'), removeAddedFiles: record('removeAddedFiles'), setCamera: record('setCamera'),
     screenshot: async () => Buffer.from('png'),
     observe: async () => {
       const screen = screens[Math.min(index++, screens.length - 1)]
@@ -738,3 +744,72 @@ test('does not trust a Flutter field that says it has focus without a keyboard',
   await session(driver).handle({ op: 'act', action: { kind: 'type', keys: [{ text: 'a' }] }, target: { id: '1-a', editable: true }, timeout: 2500 })
   assert.deepEqual(driver.calls.filter(([name]) => name === 'typeText'), [['typeText', true]])
 })
+
+test('shows the camera a picture until the next test, where the device can', async () => {
+  const driver = fakeDriver([{ roots: [node()] }])
+  const subject = session(driver)
+  const picture = Buffer.from('a picture')
+  await subject.handle({ op: 'setCamera', picture: picture.toString('base64'), isolate: 'one' })
+  await subject.handle({ op: 'back', isolate: 'one' })
+  await subject.handle({ op: 'back', isolate: 'two' })
+  assert.deepEqual(driver.calls.slice(1), [['setCamera', picture], ['back'], ['setCamera'], ['back']])
+  const without = session(fakeDriver([{ roots: [node()] }], { setCamera: undefined }))
+  assert.match((await without.handle({ op: 'setCamera', picture: '' })).message, /does not support it/)
+})
+
+test('leaves the camera of a real device alone, also afterwards', async () => {
+  const driver = new AndroidDriver()
+  const console = []
+  driver.adb = { serial: 'R58M123', shell: async () => '', run: async (args) => { console.push(args); return 'OK' } }
+  await assert.rejects(driver.setCamera(Buffer.from('a picture')), /only works on emulators/)
+  await driver.setCamera() // What the next test does first.
+  assert.deepEqual(console, [])
+})
+
+test('sends the camera picture again when an app opens the camera, until it is taken away', async () => {
+  const driver = new AndroidDriver()
+  const log = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kill() {} })
+  const sent = []
+  driver.observe = async () => ({})
+  driver.adb = {
+    serial: 'emulator-5554', spawnShell: () => log, shell: async (command) => command.startsWith('cat') ? 'acceleration = 0:9.8:0' : '',
+    run: async (args) => { if (args[1] === 'virtualscene-image') sent.push(args[3] ? 'picture' : 'nothing'); return 'OK' },
+  }
+  const open = () => log.stdout.emit('data', Buffer.from('I CameraService: CameraService::connect call (PID 1 "app", camera ID 10)'))
+  await driver.setCamera(Buffer.from('a picture'))
+  log.stdout.emit('data', Buffer.from('I CameraService: something else'))
+  assert.deepEqual(sent, ['picture'])
+  open()
+  await new Promise((resolve) => setTimeout(resolve, 1400))
+  assert.deepEqual(sent, ['picture', 'picture', 'picture'])
+  open()
+  await driver.setCamera()
+  await new Promise((resolve) => setTimeout(resolve, 1400))
+  assert.deepEqual(sent.slice(3), ['nothing'])
+})
+
+test('moves the camera of the emulator with a recording in its own format', () => {
+  // As in the recordings that come with the emulator: length, version, then type, value now and value to go to.
+  const bytes = recording({ position: [1, 2, 3], rotation: [0, 0, 0] })
+  assert.equal(bytes.readUInt32BE(0), bytes.length - 4)
+  const one = '0a0c0000803f0000004000004040'
+  assert.equal(bytes.toString('hex', 4, 6 + 2 + 2 + 2 + 16 + 16), `0802125c1222080012` + `0e${one}1a0e${one}`)
+  assert.equal(bytes.toString('hex').slice(-40), '12120806' + '12060a0400507d44' + '1a060a0400507d44')
+
+  // It turns with the screen and stays above the same spot.
+  const [upright, turned] = [abovePicture(0), abovePicture(1)]
+  assert.equal(turned.rotation[2] - upright.rotation[2], 90)
+  assert.equal(turned.position[1], upright.position[1])
+  const distance = ({ position: [x, , z] }) => Math.hypot(x + 2.205, z - 3.949).toFixed(6)
+  assert.equal(distance(turned), distance(upright))
+})
+
+test('puts the emulator back the way it was held', () => {
+  const rotation = (answer) => startPose(answer).rotation.map((degrees) => Math.round(degrees * 100) / 100 + 0)
+  assert.deepEqual(rotation('acceleration = 0:9.77631:0.812349\nOK'), [-4.75, 0, 0])
+  assert.deepEqual(rotation('acceleration = -9.81:0:0\nOK'), [0, 0, -90])
+  assert.deepEqual(rotation('acceleration = 0:0:9.81\nOK'), [0, 0, 0]) // It lay on its back, so there is no telling.
+  assert.deepEqual(rotation(''), [0, 0, 0])
+})
+
+describe('cypress-native', { concurrency: 12 }, () => tests.forEach((args) => it(...args)))

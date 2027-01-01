@@ -6,6 +6,8 @@
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
   <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+  <uses-permission android:name="android.permission.CAMERA" />
+  <uses-feature android:name="android.hardware.camera" android:required="false" />
   <application android:label="Cypress Native Demo" android:theme="@style/App" android:debuggable="true"
       android:usesCleartextTraffic="true">
     <activity android:name=".LoginActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
@@ -42,6 +44,7 @@
         <category android:name="android.intent.category.BROWSABLE" />
         <data android:scheme="cypress-native-demo" android:host="location" />
         <data android:scheme="cypress-native-demo" android:host="files" />
+        <data android:scheme="cypress-native-demo" android:host="camera" />
       </intent-filter>
     </activity>
   </application>

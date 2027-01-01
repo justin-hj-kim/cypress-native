@@ -188,9 +188,10 @@ final class Device {
         return ui.setRotation(isLandscape == landscape ? turns : turns ^ 1);
     }
 
-    /** Width, height and density as they are now, so rotating the device is picked up. */
+    /** Width, height, density and quarter turns as they are now, so rotating the device is picked up. */
     private JSONArray screen() throws Exception {
-        return new JSONArray().put(display("logicalWidth")).put(display("logicalHeight")).put(display("logicalDensityDpi"));
+        return new JSONArray().put(display("logicalWidth")).put(display("logicalHeight")).put(display("logicalDensityDpi"))
+                .put(display("rotation"));
     }
 
     private int display(String field) throws Exception {

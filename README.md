@@ -193,6 +193,7 @@ Actions fail if something covers the element and it can't be moved clear. Pass `
 | `cy.mobile.rotate('landscape')` | Turns the device to `'landscape'` or `'portrait'`, and the Cypress app pane with it. The next test starts the way the device was at first |
 | `cy.mobile.setLocation({ latitude, longitude })` | Tells apps that the device's GPS is there. Call it again to move. The next test starts at the real location. Doesn't change where the internet connection comes from, see [location](#location) |
 | `cy.mobile.addFile(path)` | Puts a file from your project on the device, for the app to pick. Photos and videos go with the camera's, anything else to Downloads. The next test starts without it |
+| `cy.mobile.setCamera(path)` | Shows a picture from your project to the back camera, such as a QR code. Emulators only. See [camera](#camera) |
 | `cy.mobile.totp(secret, options?)` | Yields the two-factor code that an authenticator app would show. See [two-factor codes](#two-factor-codes) |
 | `cy.mobile.hideKeyboard()` | Closes the keyboard, if there is one. Presses Back, which reaches only the keyboard. For apps where that doesn't work, pass `{ key: 'enter' }` to tap Done (or Next, or Search) on the keyboard itself, or `{ key: 'escape' }`. Either can also submit a form or leave the screen |
 | `cy.mobile.back()`, `home()` | Presses Back or Home |
@@ -210,6 +211,22 @@ There are two ways an app can tell where someone is, and `cy.mobile.setLocation(
 | IP location | The address of the internet connection, looked up by a server. Used for things like the country of a store, prices, or blocking a region | **Not changed.** The server still sees where the device really is |
 
 To test the second, send the device's traffic through a VPN or proxy in that country. An app that compares the two can notice that they don't match.
+
+### Camera
+
+```js
+cy.mobile.setCamera('cypress/fixtures/qr.png')
+cy.mobile.getByRole('button', { name: 'Scan a QR code' }).tap()
+```
+
+Works before or while the app has the camera open. The next test starts without the picture. PNG, JPEG, WebP and SVG all work.
+
+- **The app sees a picture lying on a wooden table**, because the emulator's camera films a virtual room. That's fine for QR codes, receipts and documents. The picture fills about 40% of the width, because many scanners only look at the middle. Small print can get lost.
+- **Emulators only.** A real device films what is in front of it, so the command fails there and says so.
+- **The back camera only.** The front camera always shows the emulator's own test picture, so selfies and face checks can't be tested this way.
+- The emulator has to have its back camera set to **VirtualScene**, as new ones in Android Studio do. If not, the error says where to change it.
+- **Right after the camera opens, the picture can be black or missing for up to half a second.** That's a fault in the emulator. The plugin sends the picture again once the camera is open, which [brings it back](docs/how-it-works.md#the-black-square-why-the-camera-picture-is-sent-again). Scanners just keep looking, but wait a second before taking a photo.
+- To an app, the device lies flat on its back while it sees the picture. That only matters if the app uses motion sensors.
 
 ### Two-factor codes
 
@@ -283,7 +300,7 @@ How each decision is made, why, and where it stops is in [docs/how-it-works.md](
 - Tested on emulators only: phones and tablets with Android API 37, on an Apple silicon Mac.
 - An app can see that a location is simulated, and some, such as banking apps, refuse it.
 - `cy.mobile.addFile()` doesn't replace a file that was already on the device. It fails, so rename yours.
-- With `testIsolation: false`, a location and added files stay until Cypress closes.
+- With `testIsolation: false`, a location, added files and a camera picture stay until Cypress closes.
 - With two apps side by side on a tablet, only the one opened or touched last is searched.
 
 ## Working on this repo

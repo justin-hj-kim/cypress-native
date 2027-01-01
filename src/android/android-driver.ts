@@ -1,4 +1,7 @@
-import { basename, extname } from 'node:path'
+import type { ChildProcess } from 'node:child_process'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, extname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type {
   Bounds, GeoLocation, HideKey, LaunchOptions, MobileDriver, ObserveOptions, Orientation, Snapshot, SpecialKey, Traffic,
@@ -8,6 +11,7 @@ import { resolveDevice, type DeviceChoice } from './emulator'
 import { Helper } from './helper'
 import { toMobileTree, type AndroidNode } from './nodes'
 import { permissionCommands } from './permissions'
+import { abovePicture, recording, startPose, type Pose } from './virtual-room'
 
 /** Pixels per dp of the picture in Cypress. One dp is shown as one CSS pixel, which is two real ones on most laptops. */
 const IMAGE_SCALE = 2
@@ -34,6 +38,10 @@ const SCAN = 'content call --uri content://media --method scan_file --arg'
 const END_IDLE_PICKER = 'am kill com.google.android.documentsui; am kill com.android.documentsui'
 const REMOVE_ADDED_FILES = `[ -f ${ADDED_FILES} ] && while IFS= read -r file; do rm -f "$file"; ` +
   `${SCAN} "$file" </dev/null >/dev/null; done <${ADDED_FILES}; rm -f ${ADDED_FILES}`
+/** Kept on the device while its camera sees a picture: how it was held before, in case Cypress crashes. */
+const HELD = '/data/local/tmp/cypress-native-camera'
+/** When to send the picture again after an app opens the camera, in milliseconds. */
+const RESEND_AFTER = [300, 1200]
 const REAL_LOCATION = [...LOCATION_SOURCES.map((source) => `cmd location providers remove-test-provider ${source}`),
   'appops set com.android.shell android:mock_location default'].join('; ')
 const ROTATE_TIMEOUT = 1_500
@@ -46,7 +54,7 @@ const KEY_CODES = { enter: 66, backspace: 67, del: 112, paste: 279 }
 const KEY_COMBINATIONS = { selectAll: '113 29', end: '113 123' }
 
 interface HelperWindow { layer: number; type: 'app' | 'keyboard'; bounds: Bounds; focused?: true; root?: AndroidNode }
-interface HelperSnapshot { hash: string; image?: string; windows: HelperWindow[]; screen: [number, number, number] }
+interface HelperSnapshot { hash: string; image?: string; windows: HelperWindow[]; screen: [width: number, height: number, density: number, turns: number] }
 
 export interface AndroidOptions extends DeviceChoice {
   /** Leave the device's animations on. Off by default on emulators, since moving targets make taps miss. */
@@ -66,6 +74,14 @@ export class AndroidDriver implements MobileDriver {
   /** Commands that the helper runs on the device when Cypress ends, however it ends. */
   private readonly onExit = new Set<string>()
   private hasFakeLocation = false
+  /** How the screen is turned, in quarter turns, as of the last look. */
+  private turns = 0
+  /** Holds the picture that the camera sees. The emulator reads it again whenever an app opens the camera. */
+  private pictures?: string
+  private picture?: string
+  /** Android's camera log, while the camera sees a picture. */
+  private cameraLog?: ChildProcess
+  private resending: Promise<unknown> = Promise.resolve()
   private readonly flutterApps = new Map<string, Promise<boolean>>()
 
   constructor(private readonly options: AndroidOptions = {}) {}
@@ -77,12 +93,14 @@ export class AndroidDriver implements MobileDriver {
     this.helper = new Helper(this.adb)
     await this.helper.ensureStarted()
     await this.restoreSettingsOnExit()
+    await this.setCamera() // In case a crash left a picture.
     if (!this.options.animations && this.adb.serial!.startsWith('emulator-')) {
       await this.adb.shell(ANIMATION_SETTINGS.map((name) => `settings put ${name} 0`).join('; '))
     }
   }
 
   async disconnect(): Promise<void> {
+    if (this.pictures) await this.setCamera().catch(() => {}) // The emulator may be gone.
     await this.helper?.stop()
   }
 
@@ -112,7 +130,8 @@ export class AndroidDriver implements MobileDriver {
     })
     this.reads.add(read)
     const raw = await read.finally(() => this.reads.delete(read))
-    const [width, height, density] = raw.screen
+    const [width, height, density, turns] = raw.screen
+    this.turns = turns
     const windows = [...raw.windows].sort((a, b) => a.layer - b.layer)
     // While a screen opens, none may have focus yet, or none may be there at all.
     const front = windows.find((window) => window.focused) ?? windows.filter((window) => window.root).pop()
@@ -312,9 +331,86 @@ export class AndroidDriver implements MobileDriver {
     // Going back, it may have been that way already.
     const deadline = Date.now() + (orientation ? ROTATE_TIMEOUT : TURN_BACK_TIMEOUT)
     while (Date.now() < deadline) {
-      if (await isLandscape() === (orientation ? orientation === 'landscape' : !before)) return
+      if (await isLandscape() === (orientation ? orientation === 'landscape' : !before)) break
       await sleep(50)
     }
+    if (this.pictures) await this.aim(abovePicture(this.turns))
+  }
+
+  async setCamera(picture?: Buffer): Promise<void> {
+    if (!picture) {
+      const held = await this.adb.shell(`cat ${HELD} 2>/dev/null || true`)
+      if (!held.trim()) return // The camera was never changed, for example because this is a real device.
+      this.cameraLog?.kill()
+      this.cameraLog = undefined
+      this.picture = undefined
+      await this.resending
+      await this.console('virtualscene-image', 'table')
+      await this.aim(startPose(held))
+      await this.adb.shell(`rm -f ${HELD}`)
+      if (this.pictures) await rm(this.pictures, { recursive: true, force: true })
+      this.pictures = undefined
+      return
+    }
+    if (!this.adb.serial!.startsWith('emulator-')) {
+      throw new Error('it only works on emulators. The camera of a real device sees what is in front of it')
+    }
+    await this.requireVirtualRoom()
+    if (!this.pictures) {
+      await this.adb.shell(`echo ${shellQuote(await this.console('sensor', 'get', 'acceleration'))} > ${HELD}`)
+      this.pictures = await mkdtemp(join(tmpdir(), 'cypress-native-'))
+    }
+    await this.observe() // For how the screen is turned.
+    const path = join(this.pictures, `${Date.now()}.png`)
+    await writeFile(path, picture)
+    this.picture = path
+    await this.console('virtualscene-image', 'table', path)
+    await this.aim(abovePicture(this.turns))
+    this.resendWhenOpened()
+  }
+
+  /**
+   * Do not remove this as a duplicate. When an app opens the camera, the emulator now and then shows a black square
+   * instead of the picture, or nothing, until the camera closes. Sending a picture while the camera is open always
+   * works, so this sends it again then. See "The black square" in docs/how-it-works.md.
+   */
+  private resendWhenOpened(): void {
+    if (this.cameraLog) return
+    this.cameraLog = this.adb.spawnShell('logcat -T 1 -s CameraService:I')
+    this.cameraLog.on('error', () => {})
+    this.cameraLog.stdout?.on('data', (lines: Buffer) => {
+      if (!/connect call/.test(lines.toString())) return
+      const path = this.picture
+      for (const delay of RESEND_AFTER) {
+        setTimeout(() => {
+          if (!path || path !== this.picture) return // Replaced or taken away.
+          this.resending = this.console('virtualscene-image', 'table', path).catch(() => {})
+        }, delay).unref()
+      }
+    })
+  }
+
+  private async aim(pose: Pose): Promise<void> {
+    const folder = await mkdtemp(join(tmpdir(), 'cypress-native-'))
+    const path = join(folder, 'pose')
+    await writeFile(path, recording(pose))
+    await this.console('automation', 'play', path).finally(() => rm(folder, { recursive: true, force: true }))
+  }
+
+  private async requireVirtualRoom(): Promise<void> {
+    const folder = (await this.console('avd', 'path')).split('\n')[0].trim()
+    const settings = await readFile(join(folder, 'hardware-qemu.ini'), 'utf8').catch(() => '')
+    const camera = /^hw\.camera\.back *= *(.*)$/m.exec(settings)?.[1].trim()
+    if (!camera || camera === 'virtualscene') return
+    throw new Error(`the emulator's back camera is set to "${camera}". Edit the device in Android Studio's Device Manager, ` +
+      'set the back camera to VirtualScene, and restart the emulator')
+  }
+
+  /** Runs a command of the emulator itself, rather than on the device in it. */
+  private async console(...command: string[]): Promise<string> {
+    const output = (await this.adb.run(['emu', ...command])).replace(/\r/g, '')
+    if (/^KO/m.test(output)) throw new Error(`the emulator refused "${command.slice(0, 2).join(' ')}": ${output}. Updating the Android Emulator may help`)
+    return output
   }
 
   async setLocation(location?: GeoLocation): Promise<void> {

@@ -4,6 +4,7 @@ import { TOTP_TASK, type ElementAction, type Request } from '../protocol'
 import type { TotpOptions } from '../totp'
 import { connect, requireFresh, send, startPolling, stopPolling } from './client'
 import { parseKeys } from './keys'
+import { toCameraPicture } from './picture'
 import { currentElement, layoutSize, markTouch, mirroredElements, nodeOf, targetOf } from './mirror'
 
 type Role = 'button' | 'textbox' | 'checkbox' | 'switch' | 'radio' | 'img' | 'slider' | 'progressbar' | 'combobox' |
@@ -56,6 +57,8 @@ export interface MobileCommands {
    * The path is relative to the project. The next test starts without it.
    */
   addFile(path: string): Cypress.Chainable<void>
+  /** Shows a picture from your project to the back camera, such as a QR code. Emulators only. */
+  setCamera(path: string): Cypress.Chainable<void>
   /** Yields the code that an authenticator app would show for this secret. */
   totp(secret: string, options?: TotpOptions): Cypress.Chainable<string>
   back(): Cypress.Chainable<void>
@@ -370,8 +373,14 @@ Cypress.Commands.add('mobileRequest', (name: string, message: string, request: u
   const timeout = /^(launch|install|uninstall)App$/.test(name) ? LAUNCH_TIMEOUT : DEVICE_REQUEST_TIMEOUT
   const stack = invocationStack()
   const log = Cypress.log({ name, message, autoEnd: false, type: 'parent' } as Partial<Cypress.LogConfig>)
+  const body = request as Request
+  if (body.op === 'setCamera') {
+    cy.readFile(message, 'base64', { log: false }).then(async (file) => {
+      body.picture = await toCameraPicture(file, message).catch((error) => { throw failure(`cy.mobile.${name}() failed: ${error.message}.`, log, stack) })
+    })
+  }
   connect().then({ timeout }, async () => {
-    const response = await send(request as Request)
+    const response = await send(body)
     if (response.status === 'error') throw failure(`cy.mobile.${name}() failed: ${response.message}`, log, stack)
     startPolling()
     if (response.status === 'ok' && response.cleared) log.set('message', [message, 'with clean data'].filter(Boolean).join(', '))
@@ -424,6 +433,7 @@ const mobile: MobileCommands = {
   rotate: (orientation) => request('rotate', orientation, { op: 'rotate', orientation }),
   setLocation: (location) => request('setLocation', `${location?.latitude}, ${location?.longitude}`, { op: 'setLocation', location: location ?? {} }),
   addFile: (path) => request('addFile', path, { op: 'addFile', path }),
+  setCamera: (path) => request('setCamera', path, { op: 'setCamera', picture: '' }),
   totp: (secret, options) => cy.mobileTotp(secret, options),
   back: () => request('back', '', { op: 'back' }),
   home: () => request('home', '', { op: 'home' }),

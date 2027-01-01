@@ -58,3 +58,42 @@ describe('Device features', () => {
     cy.mobile.totp(secret, { digits: 8, period: 60, algorithm: 'SHA256' }).should('match', /^\d{8}$/)
   })
 })
+
+describe('camera', () => {
+  // The picture has a red, a green, a blue and a see-through part. That one has to be white, not black.
+  const upright = 'Sees red, green, blue, white'
+  const open = (query = '') => {
+    cy.mobile.launchApp()
+    cy.mobile.openUrl(`cypress-native-demo://camera${query}`)
+  }
+
+  it('sees a picture, and another one while the camera is open', () => {
+    cy.mobile.setCamera('cypress/fixtures/colors.png')
+    open()
+    cy.mobile.getByTestId('status').should('have.text', upright)
+    cy.mobile.setCamera('cypress/fixtures/receipt.png')
+    cy.mobile.getByTestId('status').should('not.have.text', upright)
+    cy.mobile.setCamera('cypress/fixtures/colors.png')
+    cy.mobile.getByTestId('status').should('have.text', upright)
+  })
+
+  it('does not see it in the next test', () => {
+    open()
+    cy.mobile.getByTestId('status').should('contain.text', 'Sees').and('not.have.text', upright)
+  })
+
+  it('sees it upright when the screen turns, before and after', () => {
+    open()
+    cy.mobile.rotate('landscape')
+    cy.mobile.setCamera('cypress/fixtures/colors.png')
+    cy.mobile.getByTestId('status').should('have.text', upright)
+    cy.mobile.rotate('portrait')
+    cy.mobile.getByTestId('status').should('have.text', upright)
+  })
+
+  it('sees it in an app that films in 16:9', () => {
+    cy.mobile.setCamera('cypress/fixtures/colors.png')
+    open('?wide')
+    cy.mobile.getByTestId('status').should('have.text', upright)
+  })
+})

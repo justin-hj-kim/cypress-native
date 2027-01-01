@@ -242,6 +242,18 @@ it('chooses a document by its name', () => {
 })
 ```
 
+## Camera
+
+Works on emulators. To scan a QR code, save it as a picture in your project. The app sees it the moment it opens the camera, and a new picture replaces it while the camera is open.
+
+```js
+it('shows a picture to the camera', () => {
+  cy.mobile.setCamera('cypress/fixtures/colors.png')
+  cy.mobile.openUrl('cypress-native-demo://camera')
+  cy.mobile.getByTestId('status').should('have.text', 'Sees red, green, blue, white')
+})
+```
+
 ## Two-factor codes
 
 Use a test account, and keep its secret out of your repository, for example in `Cypress.env()`.

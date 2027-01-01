@@ -138,6 +138,12 @@ it('chooses a document by its name', () => {
   cy.mobile.getByTestId('status').should('contain.text', "Chose order's list.csv")
 })
 
+it('shows a picture to the camera', () => {
+  cy.mobile.setCamera('cypress/fixtures/colors.png')
+  cy.mobile.openUrl('cypress-native-demo://camera')
+  cy.mobile.getByTestId('status').should('have.text', 'Sees red, green, blue, white')
+})
+
 it('types the code that an authenticator app would show', () => {
   cy.mobile.totp('JBSW Y3DP EHPK 3PXP').then((code) => {               // the setup key of a test account
     cy.mobile.getByTestId('email').type(code).should('have.value', code)

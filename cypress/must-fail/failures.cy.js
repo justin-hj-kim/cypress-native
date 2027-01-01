@@ -34,6 +34,8 @@ describe('must fail', { defaultCommandTimeout: 1200 }, () => {
   })
   it('a location that does not exist', () => { cy.mobile.setLocation({ latitude: 148.8, longitude: 2.3 }) })
   it('a file that is not there', () => { cy.mobile.addFile('cypress/fixtures/missing.png') })
+  it('a camera picture that is not there', () => { cy.mobile.setCamera('cypress/fixtures/missing.png') })
+  it('a camera picture that is no picture', () => { cy.mobile.setCamera('cypress.config.js') })
   it('a secret with a typing error', () => { cy.mobile.totp('JBSWY3DPEHPK3PX1') })
   it('app that is not installed', () => { cy.mobile.launchApp('com.example.missing') })
 })

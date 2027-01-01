@@ -3,10 +3,25 @@ package dev.cypressnative.demo;
 import android.app.Activity;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.ImageFormat;
+import android.graphics.Matrix;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
 import android.location.Location;
 import android.location.LocationManager;
+import android.media.Image;
+import android.media.ImageReader;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.view.View;
@@ -14,15 +29,18 @@ import android.webkit.GeolocationPermissions;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.List;
 import java.util.Locale;
 
 /**
  * Screens that use the device itself. Opened with cypress-native-demo:// and one of:
  * location (where the device is, from each source that apps read it from),
- * files (picks a photo or a document, and shows its name and size).
+ * files (picks a photo or a document, and shows its name and size),
+ * camera (what the back camera sees, with the colors of the picture in it. Add ?wide for 16:9).
  */
 public class DeviceActivity extends Activity {
     private LinearLayout column;
@@ -34,7 +52,11 @@ public class DeviceActivity extends Activity {
         column.setOrientation(LinearLayout.VERTICAL);
         column.setFitsSystemWindows(true);
         setContentView(column);
-        if (getIntent().getData().getHost().equals("location")) location(); else files();
+        switch (getIntent().getData().getHost()) {
+            case "location": location(); break;
+            case "camera": camera(); break;
+            default: files();
+        }
     }
 
     private void location() {
@@ -92,6 +114,122 @@ public class DeviceActivity extends Activity {
                     + cursor.getLong(cursor.getColumnIndexOrThrow(OpenableColumns.SIZE)) + " bytes, "
                     + getContentResolver().getType(file));
         }
+    }
+
+    // ---- Camera ----
+
+    private CameraDevice camera;
+    private ImageReader frames;
+    private HandlerThread worker;
+
+    private void camera() {
+        status = text(R.id.status);
+        status.setText("No picture yet");
+        ImageView view = new ImageView(this);
+        column.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
+        boolean isWide = "wide".equals(getIntent().getData().getQuery());
+        frames = ImageReader.newInstance(isWide ? 1280 : 640, isWide ? 720 : 480, ImageFormat.YUV_420_888, 2);
+        Handler handler = new Handler(Looper.getMainLooper());
+        worker = new HandlerThread("frames");
+        worker.start();
+        try {
+            CameraManager manager = getSystemService(CameraManager.class);
+            for (String id : manager.getCameraIdList()) {
+                CameraCharacteristics about = manager.getCameraCharacteristics(id);
+                if (about.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) continue;
+                int sensor = about.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                frames.setOnImageAvailableListener(reader -> {
+                    try (Image frame = reader.acquireLatestImage()) {
+                        if (frame == null) return;
+                        Bitmap seen = upright(frame, sensor - 90 * getDisplay().getRotation());
+                        String colors = colors(seen);
+                        runOnUiThread(() -> {
+                            view.setImageBitmap(seen);
+                            if (!colors.contentEquals(status.getText())) status.setText(colors);
+                        });
+                    }
+                }, new Handler(worker.getLooper()));
+                manager.openCamera(id, new CameraDevice.StateCallback() {
+                    @Override public void onOpened(CameraDevice device) { camera = device; film(handler); }
+                    @Override public void onDisconnected(CameraDevice device) { device.close(); }
+                    @Override public void onError(CameraDevice device, int error) { status.setText("Camera error " + error); device.close(); }
+                }, handler);
+                return;
+            }
+            status.setText("No back camera");
+        } catch (CameraAccessException | SecurityException e) {
+            status.setText("No access to the camera");
+        }
+    }
+
+    private void film(Handler handler) {
+        try {
+            CaptureRequest.Builder request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            request.addTarget(frames.getSurface());
+            camera.createCaptureSession(List.of(frames.getSurface()), new CameraCaptureSession.StateCallback() {
+                @Override public void onConfigured(CameraCaptureSession session) {
+                    try {
+                        session.setRepeatingRequest(request.build(), null, handler);
+                    } catch (CameraAccessException | IllegalStateException e) { status.setText("Camera stopped"); }
+                }
+                @Override public void onConfigureFailed(CameraCaptureSession session) { status.setText("Camera refused"); }
+            }, handler);
+        } catch (CameraAccessException e) { status.setText("Camera stopped"); }
+    }
+
+    /** Every 8th pixel is enough to tell what is there. */
+    private static Bitmap upright(Image frame, int degrees) {
+        int width = frame.getWidth() / 8, height = frame.getHeight() / 8;
+        Image.Plane[] planes = frame.getPlanes();
+        Bitmap small = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+            int light = at(planes[0], x * 8, y * 8), u = at(planes[1], x * 4, y * 4) - 128, v = at(planes[2], x * 4, y * 4) - 128;
+            small.setPixel(x, y, Color.rgb(limit(light + 1.402 * v), limit(light - 0.344 * u - 0.714 * v), limit(light + 1.772 * u)));
+        }
+        Matrix turn = new Matrix();
+        turn.postRotate(degrees);
+        return Bitmap.createBitmap(small, 0, 0, width, height, turn, false);
+    }
+
+    private static int at(Image.Plane plane, int x, int y) {
+        return plane.getBuffer().get(y * plane.getRowStride() + x * plane.getPixelStride()) & 255;
+    }
+
+    private static int limit(double value) { return (int) Math.max(0, Math.min(255, value)); }
+
+    /** The middles of the red, green and blue parts span a box. Says what is in its corners, in reading order. */
+    private static String colors(Bitmap seen) {
+        int left = seen.getWidth(), top = seen.getHeight(), right = 0, bottom = 0;
+        for (String color : new String[] { "red", "green", "blue" }) {
+            int count = 0, sumX = 0, sumY = 0;
+            for (int y = 0; y < seen.getHeight(); y++) for (int x = 0; x < seen.getWidth(); x++) {
+                if (!name(seen.getPixel(x, y)).equals(color)) continue;
+                count++;
+                sumX += x;
+                sumY += y;
+            }
+            if (count < 10) return "Sees no " + color;
+            left = Math.min(left, sumX / count);
+            right = Math.max(right, sumX / count);
+            top = Math.min(top, sumY / count);
+            bottom = Math.max(bottom, sumY / count);
+        }
+        return "Sees " + name(seen.getPixel(left, top)) + ", " + name(seen.getPixel(right, top)) + ", "
+                + name(seen.getPixel(left, bottom)) + ", " + name(seen.getPixel(right, bottom));
+    }
+
+    private static String name(int color) {
+        int red = Color.red(color), green = Color.green(color), blue = Color.blue(color);
+        if (Math.min(red, Math.min(green, blue)) > 160) return "white";
+        if (red > 2 * Math.max(green, blue)) return "red";
+        if (green > 2 * Math.max(red, blue)) return "green";
+        return blue > 2 * Math.max(red, green) ? "blue" : "something else";
+    }
+
+    @Override protected void onDestroy() {
+        if (camera != null) camera.close();
+        if (worker != null) worker.quitSafely();
+        super.onDestroy();
     }
 
     private TextView text(int id) {

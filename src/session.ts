@@ -196,6 +196,11 @@ export class Session {
         await driver.addFile(path)
         return this.settled()
       }
+      case 'setCamera':
+        if (!driver.setCamera) throw new Error('this device does not support it')
+        this.undo.set('setCamera', () => driver.setCamera!())
+        await driver.setCamera(Buffer.from(request.picture, 'base64'))
+        return this.settled()
       case 'back':
         await driver.back()
         return this.settled()

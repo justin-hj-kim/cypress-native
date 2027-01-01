@@ -139,6 +139,11 @@ export interface MobileDriver {
   addFile?(path: string): Promise<void>
   /** Removes what addFile() added, and nothing else. */
   removeAddedFiles?(): Promise<void>
+  /**
+   * Makes the back camera see this square PNG, upright on the screen, until it is called without one. Leave out where the
+   * platform cannot.
+   */
+  setCamera?(picture?: Buffer): Promise<void>
   back(): Promise<void>
   home(): Promise<void>
   /** Full-resolution PNG. */
