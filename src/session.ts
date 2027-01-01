@@ -1,9 +1,10 @@
+import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { HideKey, MobileDriver, MobileNode, ObserveOptions, Permissions, Snapshot, SwipeDirection } from './driver/types'
 import {
-  center, contains, coverAt, didNothing, last, mainSwipeable, mayBeCovered, paths, pathTo, uncoveredPoint, visibleBounds, type Path, type Point,
+  center, contains, coverAt, didNothing, isVertical, last, mainSwipeable, mayBeCovered, paths, pathTo, uncoveredPoint, visibleBounds, type Path, type Point,
 } from './geometry'
 import { describe, matches, type Locator } from './locator'
 import type { Request, Response, Target } from './protocol'
@@ -57,7 +58,8 @@ export class Session {
   private installed = false
   /** Where each element is and since when. Every look at the screen counts, so most taps need no extra wait. */
   private positions = new Map<string, { bounds: string; since: number }>()
-  private rotated = false
+  /** Takes back what a test changed on the device, when the next one starts. */
+  private readonly undo = new Map<string, () => Promise<void> | undefined>()
   private isolated = { test: '', apps: new Set<string>() }
 
   private readonly swiper: Swiper
@@ -112,15 +114,22 @@ export class Session {
 
   /** True for the first launch of an app in each test, like Cypress clearing the page and cookies between tests. */
   private startsClean(appId: string, test?: string): boolean {
-    if (!test) return false
-    if (this.isolated.test !== test) this.isolated = { test, apps: new Set() }
-    if (this.isolated.apps.has(appId)) return false
+    if (!test || this.isolated.apps.has(appId)) return false
     this.isolated.apps.add(appId)
     return true
   }
 
+  private async startTest(test?: string): Promise<void> {
+    if (!test || this.isolated.test === test) return
+    this.isolated = { test, apps: new Set() }
+    const changes = [...this.undo.values()]
+    this.undo.clear()
+    for (const undo of changes) await undo()
+  }
+
   private async dispatch(request: Request, signal?: AbortSignal): Promise<Response> {
     const { driver } = this.options
+    await this.startTest(request.isolate)
     switch (request.op) {
       case 'observe':
         return { status: 'ok', snapshot: await this.observe({ ...request, image: true }) }
@@ -141,10 +150,6 @@ export class Session {
         }
         void this.swiper.traffic.look(appId)
         const isFirst = this.startsClean(appId, request.isolate)
-        if (isFirst && this.rotated) {
-          await driver.rotate()
-          this.rotated = false
-        }
         const clearState = request.options?.clearState ?? isFirst
         // A relaunch keeps what the user answered, unless the test says what this launch should do.
         const askAgain = clearState || !!request.options?.permissions
@@ -171,8 +176,26 @@ export class Session {
         return this.settled()
       case 'rotate':
         await driver.rotate(request.orientation)
-        this.rotated = true
+        this.undo.set('rotate', () => driver.rotate())
         return this.settled()
+      case 'setLocation': {
+        const { latitude, longitude } = request.location
+        if (!(Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180)) {
+          throw new Error('it needs a latitude from -90 to 90 and a longitude from -180 to 180')
+        }
+        if (!driver.setLocation) throw new Error('this device does not support it')
+        this.undo.set('setLocation', () => driver.setLocation!())
+        await driver.setLocation(request.location)
+        return this.settled()
+      }
+      case 'addFile': {
+        if (!driver.addFile) throw new Error('this device does not support it')
+        const path = resolve(this.options.projectRoot, request.path)
+        if (!existsSync(path)) throw new Error(`there is no file at ${path}`)
+        this.undo.set('addFile', () => driver.removeAddedFiles?.())
+        await driver.addFile(path)
+        return this.settled()
+      }
       case 'back':
         await driver.back()
         return this.settled()
@@ -222,19 +245,23 @@ export class Session {
       })
     }
     if (action.kind === 'type' || action.kind === 'clear' || action.kind === 'paste') {
-      if (!node.focused) {
-        await this.focus(request, ready, deadline)
-        // The tap left the cursor in the middle of whatever text was there.
-        if (action.kind !== 'clear') await driver.moveCursorToEnd()
-      }
-      if (action.kind === 'clear') await driver.setText('')
-      else if (action.kind === 'paste') await driver.paste()
-      else {
+      const isHidden = !node.focused && await this.focus(request, ready, deadline)
+      if (isHidden) await driver.pressKey('end')
+      // The tap left the cursor in the middle of whatever text was there.
+      else if (!node.focused && action.kind !== 'clear') await driver.moveCursorToEnd()
+      if (action.kind === 'clear') {
+        // What cannot be seen can only be deleted with keys.
+        if (isHidden) for (const _ of node.text ?? '') await driver.pressKey('backspace')
+        else await driver.setText('')
+      } else if (action.kind === 'paste') {
+        await (isHidden ? driver.pressKey('paste') : driver.paste())
+      } else {
         for (const key of action.keys) {
           if ('text' in key) await driver.typeText(key.text)
           else await driver.pressKey(key.special)
         }
       }
+      if (isHidden) await this.uncover(ready)
     }
     const response = await this.settled()
     const isTouch = action.kind === 'tap' || action.kind === 'doubleTap' || action.kind === 'longPress'
@@ -393,16 +420,49 @@ export class Session {
   /**
    * Taps the field once and waits until it has focus. Never taps again: Android has handed the tap to the app by then,
    * so a field without focus is slow, or no text field. A second tap could open something twice.
+   *
+   * True if the field has focus but is hidden by the keyboard that opened. Apps move it up by themselves, but some
+   * Flutter apps don't, and leave it out of what they tell. It takes what is typed all the same.
    */
-  private async focus(request: Request & { op: 'act' }, { point, snapshot: before }: Ready, deadline: number): Promise<void> {
+  private async focus(request: Request & { op: 'act' }, ready: Ready, deadline: number): Promise<boolean> {
+    const { point, node, snapshot: before } = ready
     await this.options.driver.tap(...point)
+    const tappedAt = Date.now()
+    // A field low on the screen moves once the keyboard is there. Typing starts after that, or it may be lost sight of.
+    // And one that said it had focus before the tap has only the keyboard to prove it.
+    const needsKeyboard = !before.keyboard && (point[1] > before.screen.height / 2 || !!node.maybeFocused)
+    let keyboardAt: number | undefined
     for (;;) {
       const snapshot = await this.observe()
+      const { keyboard } = snapshot
+      const now = Date.now()
+      const isLate = now >= deadline
+      if (keyboard) keyboardAt ??= now
+      const hasSettled = keyboardAt !== undefined && now - keyboardAt >= REACT_MS
       const path = pathTo(snapshot.roots, request.target.id)
-      if (path && (last(path).focused || last(path).maybeFocused)) return
-      if (Date.now() >= deadline) throw new Error(before.keyboard && !snapshot.keyboard ? `${NO_FOCUS}. ${ONLY_CLOSED}` : NO_FOCUS)
+      const isMoving = keyboard
+        ? !!path && contains(keyboard, center(last(path).bounds)) && !hasSettled
+        : needsKeyboard && now - tappedAt < KEYBOARD_MS
+      if (path && (last(path).focused || last(path).maybeFocused) && (!isMoving || isLate)) return false
+      if (!path && hasSettled && this.hiddenIn(ready, snapshot)) return true
+      if (isLate) throw new Error(before.keyboard && !keyboard ? `${NO_FOCUS}. ${ONLY_CLOSED}` : NO_FOCUS)
       await sleep(POLL_MS)
     }
+  }
+
+  /** The page with the tapped field, if all that happened is that the keyboard opened over it. */
+  private hiddenIn({ point, node, snapshot: before }: Ready, { keyboard, roots }: Snapshot): MobileNode | undefined {
+    if (!keyboard || !contains(keyboard, point) || pathTo(roots, node.id) || hasFocusedField(roots)) return undefined
+    const page = pathTo(before.roots, node.id)?.reverse().find(({ swipes }) => swipes?.some(isVertical))
+    return page && pathTo(roots, page.id)?.pop()
+  }
+
+  /** Swipes the field into view again after typing, so that the test can look at it. This can close the keyboard. */
+  private async uncover(ready: Ready): Promise<void> {
+    const page = this.hiddenIn(ready, await this.observe({ idleTimeout: SETTLE_MS }))
+    if (!page) return
+    const [, top, , height] = page.bounds
+    await this.swiper.swipe('up', Math.min(0.7, (ready.point[1] - top) / height - 0.5), undefined, page.id)
   }
 
   private async hideKeyboard(key: HideKey = 'back'): Promise<void> {

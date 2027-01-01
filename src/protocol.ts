@@ -1,4 +1,4 @@
-import type { HideKey, LaunchOptions, MobileNode, Orientation, Snapshot, SpecialKey, SwipeDirection } from './driver/types'
+import type { GeoLocation, HideKey, LaunchOptions, MobileNode, Orientation, Snapshot, SpecialKey, SwipeDirection } from './driver/types'
 import type { Locator } from './locator'
 
 /** Messages between the Cypress spec (browser) and the plugin (Node). */
@@ -16,7 +16,10 @@ export type ElementAction =
   | { kind: 'paste' }
   | { kind: 'swipe'; direction: SwipeDirection; distance: number; durationMs?: number }
 
-export type Request =
+/** `isolate` identifies the running test. A new one starts with what earlier tests changed undone. */
+export type Request = Operation & { isolate?: string }
+
+type Operation =
   | { op: 'observe'; since?: string; idleTimeout?: number }
   /** `force` touches the element even if something covers it. */
   | { op: 'act'; target: Target; action: ElementAction; timeout: number; autoSwipe?: boolean; force?: boolean }
@@ -25,14 +28,16 @@ export type Request =
   /** Swipes through the main list or page for it. */
   | { op: 'search'; locator: Locator; timeout: number }
   | { op: 'swipeUntil'; within?: Target; direction: SwipeDirection; locator: Locator; timeout: number; loadTimeout?: number }
-  /** `isolate` identifies the running test. Its first launch of an app starts clean. */
-  | { op: 'launchApp'; appId?: string; options?: LaunchOptions; isolate?: string }
+  /** The first launch of an app in each test starts clean. */
+  | { op: 'launchApp'; appId?: string; options?: LaunchOptions }
   | { op: 'installApp'; path: string }
   | { op: 'uninstallApp'; appId?: string }
   | { op: 'terminateApp'; appId?: string }
   | { op: 'openUrl'; url: string }
   | { op: 'swipe'; direction: SwipeDirection; distance: number; durationMs?: number }
   | { op: 'rotate'; orientation: Orientation }
+  | { op: 'setLocation'; location: GeoLocation }
+  | { op: 'addFile'; path: string }
   | { op: 'back' }
   | { op: 'home' }
   | { op: 'hideKeyboard'; key?: HideKey }
@@ -57,3 +62,4 @@ export const decode = (message: string): unknown => JSON.parse(message, (_, valu
 export interface Connection { url: string; token: string }
 
 export const CONNECT_TASK = 'cypressNative:connect'
+export const TOTP_TASK = 'cypressNative:totp'

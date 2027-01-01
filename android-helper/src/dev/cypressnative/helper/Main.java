@@ -30,6 +30,9 @@ public final class Main {
     private static volatile long exitAt = SystemClock.uptimeMillis() + FIRST_CLIENT_MS;
     /** Undoes changes made to the device's settings. Runs here so it happens even if Cypress crashed. */
     private static volatile String restoreCommand;
+    /** Runs every second, such as to keep reporting a location. Empty for nothing. */
+    private static volatile String repeatCommand = "";
+    private static final long REPEAT_MS = 1_000;
 
     public static void main(String[] args) throws Exception {
         String socketName = args[0];
@@ -37,6 +40,7 @@ public final class Main {
         Device device = new Device();
         LocalServerSocket server = new LocalServerSocket(socketName);
         startOrphanWatchdog();
+        startRepeating();
         System.out.println("READY");
         while (true) {
             LocalSocket client = server.accept();
@@ -60,9 +64,29 @@ public final class Main {
         watchdog.start();
     }
 
+    private static void startRepeating() {
+        Thread thread = new Thread(() -> {
+            while (true) {
+                SystemClock.sleep(REPEAT_MS);
+                try {
+                    if (!repeatCommand.isEmpty()) run(repeatCommand);
+                } catch (Exception e) {
+                    System.err.println("Could not repeat a command: " + e);
+                }
+            }
+        });
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static void run(String command) throws Exception {
+        Runtime.getRuntime().exec(new String[] {"sh", "-c", command}).waitFor();
+    }
+
     private static void exit() {
+        repeatCommand = "";
         try {
-            if (restoreCommand != null) Runtime.getRuntime().exec(new String[] {"sh", "-c", restoreCommand}).waitFor();
+            if (restoreCommand != null) run(restoreCommand);
         } catch (Exception e) {
             System.err.println("Could not restore device settings: " + e);
         }
@@ -95,6 +119,9 @@ public final class Main {
             String op = request.getString("op");
             if (op.equals("restoreOnExit")) {
                 restoreCommand = request.getString("command");
+                response.put("result", true);
+            } else if (op.equals("repeat")) {
+                repeatCommand = request.getString("command");
                 response.put("result", true);
             } else if (op.equals("shutdown")) {
                 exit();

@@ -1,6 +1,7 @@
 const { test } = require('node:test')
 const { readFileSync } = require('node:fs')
 const assert = require('node:assert/strict')
+const { freshTotp, totp } = require('../dist/totp')
 const { Session } = require('../dist/session')
 const { coverAt, findLane, mainSwipeable, pathTo } = require('../dist/geometry')
 const { encode, decode } = require('../dist/protocol')
@@ -30,6 +31,7 @@ function fakeDriver(screens, extra = {}) {
     reveal: async (id) => { calls.push(['reveal', id]); return false },
     copyText: record('copyText'), paste: record('paste'),
     launchApp: record('launchApp'), installApp: record('installApp'), terminateApp: record('terminateApp'), disconnect: record('disconnect'),
+    setLocation: record('setLocation'), addFile: record('addFile'), removeAddedFiles: record('removeAddedFiles'),
     screenshot: async () => Buffer.from('png'),
     observe: async () => {
       const screen = screens[Math.min(index++, screens.length - 1)]
@@ -103,6 +105,21 @@ test('answers permission alerts, touching only what has to change', () => {
   assert.deepEqual(commands('ask'), ['pm clear-permission-flags POST_NOTIFICATIONS user-set user-fixed', 'pm revoke CAMERA'])
   assert.deepEqual(commands('ask', false), [])
   assert.deepEqual(commands({ notifications: 'deny', camera: 'allow' }), [])
+
+  // After an update that asks for more, Android can leave the new ones out of the second list.
+  const updated = `
+    requested permissions:
+      android.permission.CAMERA
+      android.permission.ACCESS_FINE_LOCATION
+      android.permission.INTERNET
+    install permissions:
+      android.permission.INTERNET: granted=true
+    User 0:
+      runtime permissions:
+        android.permission.CAMERA: granted=true, flags=[ ]
+`
+  assert.deepEqual(permissionCommands('com.a', updated, 'allow', true),
+    ["pm grant 'com.a' 'android.permission.ACCESS_FINE_LOCATION' 2>/dev/null || true"])
 })
 
 test('hideKeyboard waits for a keyboard that is on its way, and never leaves the screen by mistake', async () => {
@@ -570,4 +587,154 @@ test('every example in the docs is one of the tests', () => {
 
 test('text patterns survive the trip to the plugin', () => {
   assert.deepEqual(decode(encode({ value: /a"b\/c/gi, other: [1, null] })), { value: /a"b\/c/gi, other: [1, null] })
+})
+
+test('makes the codes that RFC 6238 lists', () => {
+  const secret = (length) => { // The RFC's secret, "12345678901234567890…", as authenticator apps write it.
+    const bits = Array.from('1234567890'.repeat(7).slice(0, length), (c) => c.charCodeAt(0).toString(2).padStart(8, '0')).join('')
+    return bits.match(/.{1,5}/g).map((five) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[parseInt(five.padEnd(5, '0'), 2)]).join('')
+  }
+  const codes = {
+    59: ['94287082', '46119246', '90693936'],
+    1111111109: ['07081804', '68084774', '25091201'],
+    20000000000: ['65353130', '77737706', '47863826'],
+  }
+  for (const [seconds, expected] of Object.entries(codes)) {
+    const made = [['SHA1', 20], ['SHA256', 32], ['SHA512', 64]].map(([algorithm, length]) =>
+      totp(secret(length), { digits: 8, algorithm }, seconds * 1000).code)
+    assert.deepEqual(made, expected)
+  }
+  assert.equal(totp(secret(20), {}, 59_000).code, '287082')
+  assert.equal(totp('gezd gnbv-GY3TQOJQ GEZDGNBVGY3TQOJQ==', {}, 59_000).code, '287082') // As people copy them.
+  assert.equal(totp(secret(20), {}, 59_000).msLeft, 1000)
+  assert.equal(totp(secret(20), { period: 60 }, 59_000).msLeft, 1000)
+  assert.throws(() => totp('SECRET-018', {}), (error) => /not valid/.test(error.message) && !/018/.test(error.message))
+  assert.throws(() => totp('', {}), /not valid/)
+  assert.throws(() => totp('12345678901234567890', {}), /base32-encoded first/) // The RFC's own secret, not encoded.
+  assert.throws(() => totp('ABCD', { digits: 3 }), /digits/)
+})
+
+test('waits for the next code when this one is about to expire', async () => {
+  const startedAt = Date.now()
+  const code = await freshTotp('GEZDGNBVGY3TQOJQ', { period: 2, minSecondsLeft: 1.9 })
+  const { code: now, msLeft } = totp('GEZDGNBVGY3TQOJQ', { period: 2 })
+  assert.equal(code, now)
+  assert.ok(msLeft > 1700 && Date.now() - startedAt < 2100)
+  await assert.rejects(freshTotp('GEZDGNBVGY3TQOJQ', { minSecondsLeft: 30 }), /minSecondsLeft/)
+})
+
+test('takes back a location and files when the next test starts', async () => {
+  const driver = fakeDriver([{ roots: [node()] }])
+  const subject = session(driver, { appId: 'com.example', projectRoot: __dirname })
+  const paris = { latitude: 48.8584, longitude: 2.2945 }
+  const names = () => driver.calls.splice(0).map(([name, value]) => (name === 'setLocation' ? `${name} ${!!value}` : name))
+  await subject.handle({ op: 'launchApp', isolate: 'one' })
+  await subject.handle({ op: 'setLocation', location: paris, isolate: 'one' })
+  await subject.handle({ op: 'addFile', path: 'unit.test.js', isolate: 'one' })
+  await subject.handle({ op: 'launchApp', isolate: 'one' })
+  assert.deepEqual(names(), ['connect', 'launchApp', 'setLocation true', 'addFile', 'launchApp'])
+  await subject.handle({ op: 'setLocation', location: paris, isolate: 'two' }) // Before the test launches its app.
+  await subject.handle({ op: 'launchApp', isolate: 'two' })
+  assert.deepEqual(names(), ['setLocation false', 'removeAddedFiles', 'setLocation true', 'launchApp'])
+})
+
+test('explains a location or file that cannot be used', async () => {
+  const say = async (request, extra) => (await session(fakeDriver([{ roots: [] }], extra)).handle(request)).message
+  assert.match(await say({ op: 'setLocation', location: { latitude: 91, longitude: 0 } }), /latitude from -90 to 90/)
+  assert.match(await say({ op: 'setLocation', location: {} }), /latitude/)
+  assert.match(await say({ op: 'addFile', path: 'missing.png' }), /no file at \/project\/missing\.png/)
+  assert.match(await say({ op: 'setLocation', location: { latitude: 1, longitude: 1 } }, { setLocation: undefined }), /does not support/)
+})
+
+test('reads Flutter the way it looks: labels are text, and names belong to the field or button inside', () => {
+  let id = 0
+  const el = (name, extra = {}, children = []) =>
+    ({ id: String(id++), class: `android.${name}`, package: 'p', bounds: [0, 0, 900, 200], children, ...extra })
+  const field = (extra) => el('widget.EditText', { editable: true, clickable: true, bounds: [40, 90, 800, 50], ...extra })
+  const read = (child, isFlutter = true) => {
+    const all = []
+    const visit = (node) => { all.push(node); node.children.forEach(visit) }
+    visit(toMobileTree(el('widget.FrameLayout', { layer: 1 }, [child]), false, isFlutter))
+    return all.slice(1).map(({ role, testId, text, label, placeholder }) => ({ role, testId, text, label, placeholder }))
+  }
+  const none = { role: undefined, testId: undefined, text: undefined, label: undefined, placeholder: undefined }
+  assert.deepEqual(read(el('view.View', { label: 'Welcome' })), [{ ...none, text: 'Welcome', label: 'Welcome' }])
+  assert.deepEqual(read(el('view.View', { label: 'Welcome' }), false), [{ ...none, label: 'Welcome' }])
+
+  const wrapped = el('view.View', { clickable: true, resourceId: 'email', label: 'Email' }, [field({ text: 'a@b.c' }), el('view.View', { clickable: true })])
+  assert.deepEqual(read(wrapped).slice(0, 2), [{ ...none, role: 'button' }, { ...none, role: 'textbox', testId: 'email', label: 'Email', text: 'a@b.c' }])
+  assert.deepEqual(read(field({ hint: 'Digits', bounds: [0, 0, 900, 200] })), [{ ...none, role: 'textbox', placeholder: 'Digits' }])
+  assert.deepEqual(read({ ...field({ hint: 'Digits' }), children: [field({ resourceId: 'digits', text: '6' })] }),
+    [none, { ...none, role: 'textbox', testId: 'digits', text: '6', placeholder: 'Digits' }])
+
+  const tooltip = el('view.View', { label: 'Favorites' }, [el('widget.Button', { clickable: true })])
+  assert.deepEqual(read(tooltip), [none, { ...none, role: 'button', text: 'Favorites', label: 'Favorites' }])
+  // The names of a form with two fields, of a card with a button in it, and of a list stay where they are.
+  const form = el('view.View', { resourceId: 'form', label: 'Sign in' }, [field(), field()])
+  assert.deepEqual(read(form).map((node) => node.testId), ['form', undefined, undefined])
+  const card = el('view.View', { label: 'Milk', clickable: true }, [el('widget.Button', { clickable: true })])
+  assert.deepEqual(read(card).map((node) => node.label), ['Milk', undefined])
+  const list = el('widget.ScrollView', { label: 'Search', swipes: ['up'] }, [field()])
+  assert.deepEqual(read(list).map((node) => node.label), ['Search', undefined])
+  // A web page inside the app is described like any other web page.
+  assert.deepEqual(read(el('webkit.WebView', {}, [el('view.View', { label: 'Logo' })])).at(-1), { ...none, label: 'Logo' })
+})
+
+test('does not try to move a button out from under the layer that closes its dialog', async () => {
+  const dialog = node({ id: 'dialog', bounds: [0, 600, 1000, 800], swipes: ['up', 'down'], children: [node({ id: 'ok', label: 'OK', clickable: true, bounds: [100, 900, 800, 100] })] })
+  const barrier = node({ id: 'barrier', label: 'Dismiss', clickable: true, bounds: [0, 0, 1000, 2000] })
+  const driver = fakeDriver([{ roots: [node({ id: 'root', bounds: [0, 0, 1000, 2000], children: [dialog, barrier] })] }])
+  assert.equal((await session(driver).handle(tap(node({ id: 'ok', label: 'OK' })))).status, 'ok')
+  assert.deepEqual(driver.calls.map(([name]) => name).filter((name) => name !== 'connect'), ['tap'])
+})
+
+test('types into a field that its own keyboard hides, then brings it into view, without a second tap', async () => {
+  const field = (y, extra) => node({ id: 'field', role: 'textbox', text: '30', bounds: [100, y, 800, 100], ...extra })
+  const page = (height, children) => ({ roots: [node({ id: 'page', swipes: ['up'], bounds: [0, 0, 1000, height], children })] })
+  const keyboard = [0, 1200, 1000, 800]
+  const target = { id: 'field', text: '30', editable: true }
+  const run = async (hidden, action = { kind: 'type', keys: [{ text: 'a' }] }) => {
+    const driver = fakeDriver([], {
+      observe: async () => {
+        const did = (name) => driver.calls.some(([call]) => call === name)
+        const now = !did('tap') ? page(2000, [field(1700)]) : !did('swipe') ? hidden : { ...page(1200, [field(500, { focused: true })]), keyboard }
+        return { hash: String(Math.random()), screen: { width: 1000, height: 2000, scale: 2 }, ...now }
+      },
+    })
+    const { status } = await session(driver).handle({ op: 'act', action, target, timeout: 2500 })
+    const keys = driver.calls.slice(1).map(([name, value]) => (name === 'pressKey' ? value : name))
+    return [status, keys.join()]
+  }
+  const covered = { ...page(1200, []), keyboard }
+  assert.deepEqual(await run(covered), ['ok', 'tap,end,typeText,swipe'])
+  assert.deepEqual(await run(covered, { kind: 'clear' }), ['ok', 'tap,end,backspace,backspace,swipe'])
+  assert.deepEqual(await run(covered, { kind: 'paste' }), ['ok', 'tap,end,paste,swipe'])
+  // The app moved it up by itself.
+  assert.deepEqual(await run({ ...page(1200, [field(900, { focused: true })]), keyboard }), ['ok', 'tap,moveCursorToEnd,typeText'])
+  // The tap opened a screen with a field of its own, or another screen, or no keyboard at all.
+  assert.deepEqual(await run({ ...page(1200, [node({ id: 'search', role: 'textbox', focused: true })]), keyboard }), ['error', 'tap'])
+  assert.deepEqual(await run({ roots: [node({ id: 'other', swipes: ['up'] })], keyboard }), ['error', 'tap'])
+  assert.deepEqual(await run(page(2000, [])), ['error', 'tap'])
+})
+
+test('does not trust a Flutter field that says it has focus without a keyboard', async () => {
+  const read = (hasKeyboard) => toMobileTree({
+    id: '1', class: 'android.widget.EditText', package: 'p', bounds: [0, 0, 900, 100], editable: true, focused: true,
+  }, hasKeyboard, true)
+  assert.deepEqual([read(true).focused, read(true).maybeFocused], [true, undefined])
+  assert.deepEqual([read(false).focused, read(false).maybeFocused], [false, true])
+
+  // So it is tapped, and typing waits for the keyboard.
+  const claims = node({ role: 'textbox', maybeFocused: true })
+  const screens = [...Array(8)].map(() => ({ roots: [claims] }))
+  let keyboardAtTyping
+  const driver = fakeDriver([], {
+    observe: async () => {
+      const isOpen = driver.calls.some(([name]) => name === 'tap') && screens.pop() === undefined
+      return { hash: String(Math.random()), screen: { width: 1000, height: 2000, scale: 2 }, keyboard: (keyboardAtTyping = isOpen) ? [0, 1200, 1000, 800] : undefined, roots: [isOpen ? node({ role: 'textbox', focused: true }) : claims] }
+    },
+    typeText: async () => { driver.calls.push(['typeText', keyboardAtTyping]) },
+  })
+  await session(driver).handle({ op: 'act', action: { kind: 'type', keys: [{ text: 'a' }] }, target: { id: '1-a', editable: true }, timeout: 2500 })
+  assert.deepEqual(driver.calls.filter(([name]) => name === 'typeText'), [['typeText', true]])
 })

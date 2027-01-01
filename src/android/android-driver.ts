@@ -1,6 +1,7 @@
+import { basename, extname } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type {
-  Bounds, HideKey, LaunchOptions, MobileDriver, ObserveOptions, Orientation, Snapshot, SpecialKey, Traffic,
+  Bounds, GeoLocation, HideKey, LaunchOptions, MobileDriver, ObserveOptions, Orientation, Snapshot, SpecialKey, Traffic,
 } from '../driver/types'
 import { Adb, findSdk, shellQuote } from './adb'
 import { resolveDevice, type DeviceChoice } from './emulator'
@@ -19,12 +20,30 @@ const RESTART_AFTER_MS = 700
 const LAUNCH_STILL_MS = 250
 const ANIMATION_SETTINGS = ['global window_animation_scale', 'global transition_animation_scale', 'global animator_duration_scale']
 const ROTATION_SETTINGS = ['system accelerometer_rotation', 'system user_rotation']
+/** The combined source that most apps use follows these two. */
+const LOCATION_SOURCES = ['gps', 'network']
+const PHOTO_OR_VIDEO = /^\.(jpe?g|png|gif|webp|heic|heif|bmp|mp4|mov|webm|3gp|mkv)$/i
+/** Kept on the device, so files are removed even if Cypress crashes. */
+const ADDED_FILES = '/data/local/tmp/cypress-native-files'
+/** Tells Android's list of photos and files about a change. */
+const SCAN = 'content call --uri content://media --method scan_file --arg'
+/**
+ * Android's file picker remembers that a device has no photos at all, and if it runs in the background while the first one
+ * arrives, it goes on leaving them out. This ends it only if it is in the background, so never while a test uses it.
+ */
+const END_IDLE_PICKER = 'am kill com.google.android.documentsui; am kill com.android.documentsui'
+const REMOVE_ADDED_FILES = `[ -f ${ADDED_FILES} ] && while IFS= read -r file; do rm -f "$file"; ` +
+  `${SCAN} "$file" </dev/null >/dev/null; done <${ADDED_FILES}; rm -f ${ADDED_FILES}`
+const REAL_LOCATION = [...LOCATION_SOURCES.map((source) => `cmd location providers remove-test-provider ${source}`),
+  'appops set com.android.shell android:mock_location default'].join('; ')
 const ROTATE_TIMEOUT = 1_500
 const TURN_BACK_TIMEOUT = 700
 /** Below this are Android's own parts, which share a user id. */
 const FIRST_APP_UID = 10_000
 const HIDE_KEY_CODES: Record<HideKey, number> = { back: 4, enter: 66, escape: 111 }
-const KEY_CODES = { enter: 66, backspace: 67, del: 112 }
+const KEY_CODES = { enter: 66, backspace: 67, del: 112, paste: 279 }
+/** Held down together, by their numbers: Ctrl+A and Ctrl+End. */
+const KEY_COMBINATIONS = { selectAll: '113 29', end: '113 123' }
 
 interface HelperWindow { layer: number; type: 'app' | 'keyboard'; bounds: Bounds; focused?: true; root?: AndroidNode }
 interface HelperSnapshot { hash: string; image?: string; windows: HelperWindow[]; screen: [number, number, number] }
@@ -44,6 +63,10 @@ export class AndroidDriver implements MobileDriver {
   private readonly uids = new Map<string, string>()
   /** Puts the device back the way it was turned. */
   private turnBack = ''
+  /** Commands that the helper runs on the device when Cypress ends, however it ends. */
+  private readonly onExit = new Set<string>()
+  private hasFakeLocation = false
+  private readonly flutterApps = new Map<string, Promise<boolean>>()
 
   constructor(private readonly options: AndroidOptions = {}) {}
 
@@ -73,8 +96,13 @@ export class AndroidDriver implements MobileDriver {
     const restore = settings.map((name, i) => (/^[\d.]+$/.test(values[i])
       ? `settings put ${name} ${values[i]}` : `settings delete ${name}`))
     this.turnBack = restore.slice(ANIMATION_SETTINGS.length).join('; ')
-    const command = [...restore, `rm -f ${saved}`].join('; ')
-    await this.helper.call('restoreOnExit', { command })
+    await this.runOnExit([...restore, `rm -f ${saved}`].join('; '))
+  }
+
+  private async runOnExit(command: string): Promise<void> {
+    if (this.onExit.has(command)) return
+    this.onExit.add(command)
+    await this.helper.call('restoreOnExit', { command: [...this.onExit].join('; ') })
   }
 
   async observe({ since, image, idleTimeout }: ObserveOptions = {}): Promise<Snapshot> {
@@ -90,14 +118,27 @@ export class AndroidDriver implements MobileDriver {
     const front = windows.find((window) => window.focused) ?? windows.filter((window) => window.root).pop()
     this.front = front?.root?.package ?? this.front
     const keyboard = windows.find((window) => window.type === 'keyboard')?.bounds
+    const roots = await Promise.all(windows.flatMap(({ root }) => (root
+      ? [this.isFlutter(root.package).then((isFlutter) => toMobileTree(root, !!keyboard, isFlutter))] : [])))
     return {
       hash: raw.hash,
       image: raw.image,
       screen: { width, height, scale: density / 160 },
       keyboard,
       focusedRoot: windows.find((window) => window.focused)?.root?.id,
-      roots: windows.flatMap((window) => (window.root ? [toMobileTree(window.root, !!keyboard)] : [])),
+      roots,
     }
+  }
+
+  /** Flutter apps are the ones that bring its engine along. */
+  private isFlutter(appId: string): Promise<boolean> {
+    let answer = this.flutterApps.get(appId)
+    if (!answer) {
+      const list = `for file in $(pm path ${shellQuote(appId)} | cut -d: -f2-); do unzip -l "$file"; done 2>/dev/null`
+      answer = this.adb.shell(`${list} | grep -c libflutter.so || true`).then((count) => Number(count) > 0, () => false)
+      this.flutterApps.set(appId, answer)
+    }
+    return answer
   }
 
   /**
@@ -114,6 +155,7 @@ export class AndroidDriver implements MobileDriver {
   async installApp(path: string): Promise<void> {
     if (!path.toLowerCase().endsWith('.apk')) throw new Error(`Only .apk files can be installed, not ${path}`)
     this.uids.clear()
+    this.flutterApps.clear()
     await this.withoutReading(() => this.adb.run(['install', '-r', '-t', path], INSTALL_TIMEOUT))
   }
 
@@ -240,7 +282,7 @@ export class AndroidDriver implements MobileDriver {
   }
 
   async pressKey(key: SpecialKey): Promise<void> {
-    if (key === 'selectAll') await this.adb.shell('input keycombination 113 29') // Ctrl+A
+    if (key === 'selectAll' || key === 'end') await this.adb.shell(`input keycombination ${KEY_COMBINATIONS[key]}`)
     else await this.helper.call('key', { code: KEY_CODES[key] })
   }
 
@@ -273,6 +315,49 @@ export class AndroidDriver implements MobileDriver {
       if (await isLandscape() === (orientation ? orientation === 'landscape' : !before)) return
       await sleep(50)
     }
+  }
+
+  async setLocation(location?: GeoLocation): Promise<void> {
+    if (!location) {
+      await this.helper.call('repeat', { command: '' })
+      await this.adb.shell(REAL_LOCATION)
+      this.hasFakeLocation = false
+      return
+    }
+    if (!this.hasFakeLocation) {
+      if (/false/.test(await this.adb.shell('cmd location is-location-enabled'))) {
+        throw new Error("location is switched off in the device's settings, so no app can use it")
+      }
+      await this.runOnExit(REAL_LOCATION)
+      await this.adb.shell(['appops set com.android.shell android:mock_location allow', ...LOCATION_SOURCES.flatMap((source) =>
+        [`cmd location providers add-test-provider ${source}`, `cmd location providers set-test-provider-enabled ${source} true`])].join(' && '))
+      this.hasFakeLocation = true
+    }
+    const { latitude, longitude, accuracy = 5 } = location
+    const command = LOCATION_SOURCES.map((source) => `cmd location providers set-test-provider-location ${source} ` +
+      `--location ${Number(latitude)},${Number(longitude)} --accuracy ${Number(accuracy)}`).join(' && ')
+    await this.adb.shell(command)
+    await this.helper.call('repeat', { command })
+  }
+
+  async addFile(path: string): Promise<void> {
+    const name = basename(path)
+    const folder = `/sdcard/${PHOTO_OR_VIDEO.test(extname(name)) ? 'DCIM/Camera' : 'Download'}`
+    const target = `${folder}/${name}`
+    const file = shellQuote(target)
+    await this.runOnExit(REMOVE_ADDED_FILES)
+    // Never replaces or removes a file that was on the device before.
+    const isTaken = `[ -e ${file} ] && ! grep -qxF ${file} ${ADDED_FILES} 2>/dev/null`
+    if (await this.adb.shell(`if ${isTaken}; then echo taken; else mkdir -p ${folder}; echo ${file} >>${ADDED_FILES}; ${END_IDLE_PICKER}; fi`)) {
+      throw new Error(`the device already has a file called "${name}" in ${folder}. Rename yours`)
+    }
+    await this.adb.run(['push', path, target], INSTALL_TIMEOUT)
+    // Pushing keeps the date of the file, and pickers show the newest first.
+    await this.adb.shell(`touch ${file}; ${SCAN} ${file}`)
+  }
+
+  async removeAddedFiles(): Promise<void> {
+    await this.adb.shell(REMOVE_ADDED_FILES)
   }
 
   async back(): Promise<void> {

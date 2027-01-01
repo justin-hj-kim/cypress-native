@@ -191,11 +191,59 @@ Actions fail if something covers the element and it can't be moved clear. Pass `
 | `cy.mobile.swipe(direction)` | Swipes the main list or page. `{ distance: 0.7 }` of what shows by default |
 | `cy.mobile.swipeUntil(direction, target)` | Swipes the main list or page until the target can be tapped. Yields the target |
 | `cy.mobile.rotate('landscape')` | Turns the device to `'landscape'` or `'portrait'`, and the Cypress app pane with it. The next test starts the way the device was at first |
+| `cy.mobile.setLocation({ latitude, longitude })` | Tells apps that the device's GPS is there. Call it again to move. The next test starts at the real location. Doesn't change where the internet connection comes from, see [location](#location) |
+| `cy.mobile.addFile(path)` | Puts a file from your project on the device, for the app to pick. Photos and videos go with the camera's, anything else to Downloads. The next test starts without it |
+| `cy.mobile.totp(secret, options?)` | Yields the two-factor code that an authenticator app would show. See [two-factor codes](#two-factor-codes) |
 | `cy.mobile.hideKeyboard()` | Closes the keyboard, if there is one. Presses Back, which reaches only the keyboard. For apps where that doesn't work, pass `{ key: 'enter' }` to tap Done (or Next, or Search) on the keyboard itself, or `{ key: 'escape' }`. Either can also submit a form or leave the screen |
 | `cy.mobile.back()`, `home()` | Presses Back or Home |
 | `cy.mobile.screenshot(name)` | Saves a full-size picture of the device |
 
 `appId?` means you can leave it out. The command then uses the `appId` option from your config, never whichever app happens to be on the screen.
+
+### Location
+
+There are two ways an app can tell where someone is, and `cy.mobile.setLocation()` changes only the first:
+
+| | Where it comes from | After `setLocation()` |
+|---|---|---|
+| Device location | GPS, Wi-Fi and cell towers. What an app gets after someone allows location | Changed, also for web pages inside the app |
+| IP location | The address of the internet connection, looked up by a server. Used for things like the country of a store, prices, or blocking a region | **Not changed.** The server still sees where the device really is |
+
+To test the second, send the device's traffic through a VPN or proxy in that country. An app that compares the two can notice that they don't match.
+
+### Two-factor codes
+
+```js
+cy.mobile.totp(Cypress.env('totpSecret')).then((code) => {
+  cy.mobile.getByTestId('code').type(code)
+})
+cy.mobile.totp(secret, { digits: 8, period: 60, algorithm: 'SHA256' })
+```
+
+| Option | Default | |
+|---|---|---|
+| `digits` | `6` | Length of the code |
+| `period` | `30` | Seconds that a code is valid |
+| `algorithm` | `'SHA1'` | Or `'SHA256'`, `'SHA512'` |
+| `minSecondsLeft` | `5` | If the code has less time left than this, waits for the next one, so it doesn't expire while it is typed |
+
+**The secret has to be base32**, like the setup key a service shows under its QR code. Spaces, dashes and lowercase are fine. If you have the raw secret from your own server, base32-encode it first. A raw secret that happens to use only the letters A to Z and digits 2 to 7 looks like base32, so it gives a wrong code instead of an error.
+
+The Cypress log shows the code, never the secret.
+
+### Flutter apps
+
+Flutter draws the whole screen itself, but it also describes it to screen readers, and that is what the plugin reads. Buttons, text fields, switches, lists, dialogs and menus can all be found and used. There is nothing to set up.
+
+What helps, in the app's own code:
+
+| In the app | In the test |
+|---|---|
+| `Semantics(identifier: 'save')` | `cy.mobile.getByTestId('save')`. A widget's `Key` is not visible from outside the app |
+| `tooltip:` on an icon button, or `Semantics(label:)` | `cy.mobile.getByRole('button', { name: 'Favorites' })`. Without either, an icon button has no name |
+| `MergeSemantics` around a switch and its text | `cy.mobile.getByRole('switch', { name: 'Dark mode' })`. Without it, the switch often has no name, and only its position is left: `cy.mobile.getByRole('switch').eq(1)` |
+
+Flutter often joins the texts of a card or row into one. `getByText('Theme')` can then find the whole card, so check it with `.should('contain.text', …)`.
 
 ### Standard Cypress commands
 
@@ -226,10 +274,16 @@ How each decision is made, why, and where it stops is in [docs/how-it-works.md](
 - Web content inside the app (webviews) is read like native elements: text, labels and roles work, CSS selectors do not.
 - Android's own copy and paste menu can't be tapped, because the system does not expose its buttons (seen on API 37). Use `.copy()` and `.paste()`.
 - In many React Native apps, the first tap on a list while the keyboard is open only closes the keyboard, for people too. Call `cy.mobile.hideKeyboard()` before it. When a tap seems to have done nothing else, the Cypress log says so next to it.
+- An app can forbid pictures of its screen, as banking and authenticator apps do. Cypress and `cy.mobile.screenshot()` then show black, and it can't be turned off from outside the app. Finding, tapping, typing and assertions still work.
+- Things drawn without a description for screen readers can't be found: games, maps, charts, and Flutter's `CustomPaint` without `Semantics`.
+- Flutter doesn't say what is in front, so the limit on overlapping web content applies there too.
 - An app can refuse to let its text be copied, and passwords never can be. `.copy()` then fails and says why.
 - The network signal for loading lists was only tried on Android API 37. Where a device doesn't provide it, the end of a list without a spinner gets 3 seconds instead of 1.
 - `hideKeyboard({ key: 'enter' })` finds the Done key on Google's keyboard. With another keyboard it sends a plain Enter, which may not close it.
 - Tested on emulators only: phones and tablets with Android API 37, on an Apple silicon Mac.
+- An app can see that a location is simulated, and some, such as banking apps, refuse it.
+- `cy.mobile.addFile()` doesn't replace a file that was already on the device. It fails, so rename yours.
+- With `testIsolation: false`, a location and added files stay until Cypress closes.
 - With two apps side by side on a tablet, only the one opened or touched last is searched.
 
 ## Working on this repo
@@ -242,6 +296,8 @@ npm run cy:run         # demo tests on the emulator
 npm run cy:must-fail   # every test here must fail; proves the checks are real
 npm run cy:wikipedia   # tests against real apps, see below
 npm run cy:joplin
+npm run cy:ente
+npm run cy:localsend
 npm run build:helper   # after changing android-helper/
 npm run build:demo     # after changing demo-app/
 ```
@@ -252,3 +308,5 @@ npm run build:demo     # after changing demo-app/
 |---|---|---|
 | [Wikipedia](https://f-droid.org/packages/org.wikipedia/) | `wikipedia.apk` | Its content changes daily, and articles are web pages |
 | [Joplin](https://github.com/laurent22/joplin-android/releases), a notes app | `joplin.apk` | Built with React Native, with a web editor. Works offline and without an account |
+| [Ente Auth](https://github.com/ente-io/ente/releases), an authenticator | `ente.apk` | Built with Flutter. Shows two-factor codes to compare `cy.mobile.totp()` with, and forbids pictures of its screen |
+| [LocalSend](https://github.com/localsend/localsend/releases), for sharing files | `localsend.apk` | Built with Flutter. Settings, dialogs and a very long page |

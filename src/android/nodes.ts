@@ -36,8 +36,8 @@ function roleOf(node: AndroidNode): string | undefined {
   if (node.heading) return 'heading'
   const role = ROLES[node.class.split('.').pop()!]
   if (role && role !== 'img') return role
-  // Compose and React Native draw their own buttons as plain clickable views.
-  if (node.clickable && /\.(View|ViewGroup|FrameLayout)$/.test(node.class)) return 'button'
+  // Compose, React Native and Flutter draw their own buttons as plain clickable views, or as images if they show an icon.
+  if (node.clickable && /\.(View|ViewGroup|FrameLayout|ImageView)$/.test(node.class)) return 'button'
   return role
 }
 
@@ -72,8 +72,9 @@ export function toMobileNode(node: AndroidNode): MobileNode {
  * A window's elements, with focus where key presses really go. A web page keeps saying its field has focus after the
  * user has moved to a field outside the page, and Android's own findFocus() believes it.
  */
-export function toMobileTree(root: AndroidNode, hasKeyboard: boolean): MobileNode {
+export function toMobileTree(root: AndroidNode, hasKeyboard: boolean, isFlutter = false): MobileNode {
   const tree = toMobileNode(root)
+  if (isFlutter) readAsFlutter(tree, hasKeyboard)
   const inWeb: MobileNode[] = []
   let isElsewhere = false
   const visit = (node: MobileNode, isInWeb: boolean) => {
@@ -88,6 +89,47 @@ export function toMobileTree(root: AndroidNode, hasKeyboard: boolean): MobileNod
     node.maybeFocused = !isElsewhere && !hasKeyboard
   }
   return tree
+}
+
+/**
+ * Flutter draws everything itself, and describes it to Android differently from other apps:
+ * - The text on the screen is given as labels, so here it counts as both.
+ * - The name and test id of a text field, and the name of an icon button, are on an element around it.
+ * - That element can call itself a text field too.
+ * - After a swipe closed the keyboard, a field can keep saying that it has focus while it ignores all typing.
+ */
+function readAsFlutter(node: MobileNode, hasKeyboard: boolean): void {
+  // Native views and web pages can be part of a Flutter app. Only native views tell their drawing order.
+  if (node.nativeType === WEB_VIEW) return
+  node.children.forEach((child) => readAsFlutter(child, hasKeyboard))
+  if (node.layer !== undefined) return
+  if (node.role === 'textbox' && node.focused && !hasKeyboard) Object.assign(node, { focused: false, maybeFocused: true })
+  if (node.role !== 'textbox') node.text ??= node.label
+  const control = (isNamed(node) || node.placeholder) && !node.swipes ? controlInside(node) : undefined
+  if (!control) return
+  if (!control.testId) [control.testId, node.testId] = [node.testId, undefined]
+  if (!control.label) {
+    control.label = node.label
+    if (control.role !== 'textbox') control.text ??= node.label
+    node.label = node.text = undefined
+  }
+  if (control.role === 'textbox') {
+    if (!control.placeholder) [control.placeholder, node.placeholder] = [node.placeholder, undefined]
+    if (node.role === 'textbox') node.role = undefined
+  }
+}
+
+const isNamed = (node: MobileNode) => !!(node.testId || node.label || node.text)
+
+/** The text field or button that an element's name is for: the only one in it, with nothing else in it that has a name. */
+function controlInside(node: MobileNode): MobileNode | undefined {
+  const inside = [...node.children]
+  for (const child of inside) inside.push(...child.children)
+  const fields = inside.filter((child) => child.role === 'textbox')
+  if (fields.length === 1) return inside.some((child) => child !== fields[0] && isNamed(child)) ? undefined : fields[0]
+  const [only] = inside
+  const isWhole = inside.length === 1 && only.role && String(only.bounds) === String(node.bounds)
+  return isWhole && !node.clickable && !isNamed(only) ? only : undefined
 }
 
 const WEB_VIEW = 'android.webkit.WebView'

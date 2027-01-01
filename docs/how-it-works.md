@@ -12,6 +12,7 @@ Update this page in the same commit as the behavior it describes. Numbers are na
 - [Searching a list](#searching-a-list)
 - [The end of a list, and slow feeds](#the-end-of-a-list-and-slow-feeds)
 - [Web content: what is in front](#web-content-what-is-in-front)
+- [Flutter apps](#flutter-apps)
 - [Rotation, keyboard, permissions and closing apps](#rotation-keyboard-permissions-and-closing-apps)
 - [What has been tested](#what-has-been-tested)
 - [How to check a change](#how-to-check-a-change)
@@ -31,6 +32,7 @@ Cypress test  ->  plugin (Node)  ->  adb  ->  helper on the device
 | `src/session.ts` | Runs one request at a time: waits until an element is ready, then acts |
 | `src/geometry.ts` | Works out what covers what, which list is the main one, and where a swipe can start. No device needed, so it is easy to unit test |
 | `src/swiper.ts` | Swipes: brings an element closer, searches a list, decides when a list has ended |
+| `src/totp.ts` | Two-factor codes. Needs no device |
 | `src/traffic.ts` | Tells whether the app is waiting for a server |
 | `src/driver/types.ts` | `MobileDriver`, what a platform has to provide. Everything above is free of Android |
 | `src/android/` | The Android driver, through adb |
@@ -42,9 +44,11 @@ The server answers a failed command with HTTP 200 and `status: 'error'` in the b
 
 Everything comes from Android's accessibility information, the same that screen readers use. For each element: its text, label, id, type, position, whether it is enabled, whether it can be tapped, which ways it can still be swiped, and its drawing order among its siblings.
 
-This is why it isn't tied to one app: nothing in `src/` looks for a particular name, text or layout. **Keep it that way.** If a fix only works because of how the demo app, Wikipedia or Joplin is built, it is the wrong fix.
+This is why it isn't tied to one app: nothing in `src/` looks for a particular name, text or layout. **Keep it that way.** If a fix only works because of how the demo app or one of the real apps is built, it is the wrong fix.
 
 The picture in Cypress is only for people. Nothing is ever found or measured on it. It has 2 pixels per dp (`IMAGE_SCALE`), so that it is sharp on a Retina display at 100% zoom. Android measures sizes in dp, and one dp is shown as one CSS pixel. A fixed size in pixels looks fine on a phone and blurry on a tablet. Reading the screen with this picture took about 10 ms longer on a tablet than with a much smaller one, and test runs took the same time.
+
+An app can forbid pictures of its window (`FLAG_SECURE`). Android then hands out a black one, and `cy.mobile.screenshot()` gets the same. The elements can still be read, so tests work as usual. `dumpsys window windows` shows `SECURE` in that window's flags. Ente Auth does this on purpose, LocalSend doesn't.
 
 It is also the ceiling. What an app leaves out of its accessibility information doesn't exist for the plugin, such as things drawn on a canvas or a map.
 
@@ -77,6 +81,15 @@ Key presses go to whatever has the focus, so typing into the wrong field looks l
 **Where the text goes.** The tap leaves the cursor in the middle of a long text, so it is moved to the end. A field that already had the focus keeps its cursor where the test left it.
 
 **Speed.** The device types about 30 characters a second. Text is sent in parts of 100 (`TYPE_AT_ONCE`), and `.type()` gets more time the longer the text is (`KEY_MS`).
+
+**A field can vanish behind the keyboard that its own tap opened.** Apps move the field up by themselves. Ente Auth, a Flutter app, doesn't when the field sits low on the page, and while it is hidden, Flutter leaves it out of what it tells. It still has the focus and takes keys.
+
+- On the lower half of the screen, `Session.focus` waits for the keyboard (`KEYBOARD_MS` at most) and 0.3 seconds more (`REACT_MS`), so that typing doesn't start while things move.
+- `Session.hiddenIn` decides that the field is hidden, and not gone: the keyboard covers the spot that was tapped, the page that held the field is still there, and no other field has the focus. Anything else fails as before.
+- It then uses keys only, because nothing else reaches a field that Android doesn't list. Ctrl+End puts the cursor last, and clearing is one Backspace for each character. Ctrl+A is no use here: Ente's fields ignored it.
+- Afterwards it swipes the page so that the field shows again and the test can check it. In Flutter that usually closes the keyboard.
+
+**An element that was gone for a moment comes back as a new page element.** So commands hand on whatever stands for it now (`currentElement` in `mirror.ts`). Otherwise `.clear().type()` fails with Cypress's message about a detached element.
 
 Some fields can only be copied from while they have the focus. `.copy()` taps those first, but only after a refusal.
 
@@ -169,6 +182,30 @@ Swipes start where nothing overlaps, so they don't begin on a bar that would not
 - Web content reports a new position up to 0.3 seconds late. `STILL_MS` and `REVEALED_MS` exist for that. Don't shorten them for speed.
 - CSS selectors don't work in there, only text, labels, roles and ids.
 
+## Flutter apps
+
+Flutter draws its own screen, and Android sees one empty view. But as soon as something reads the screen the way a screen reader does, Flutter builds a full description of it. Nothing has to be added to the app.
+
+That description differs from a native app's, so `readAsFlutter` in `nodes.ts` translates it. An app counts as Flutter if its APK holds `libflutter.so` (`AndroidDriver.isFlutter`). These are habits of Flutter, not of one app.
+
+| What Flutter does | What the plugin does |
+|---|---|
+| Visible text arrives as a label | Uses it as the text too |
+| The name and test id of a text field, or the name of an icon button, sit on an element around it | Moves them to the field or button, if it is the only one in there. A form, card or list keeps its own name |
+| That element can call itself a text field too | Keeps the inner one, which has the text |
+| After a swipe closed the keyboard, a field can still say that it has the focus, but ignores typing | Without a keyboard, it is only `maybeFocused`, so it is tapped |
+| Nothing says what is in front | Treats it like [web content](#web-content-what-is-in-front). The children come in reading order, which is not the order they are drawn in |
+| A dialog has an invisible layer over the whole screen that closes it | Ignored as a cover (`overlaps`), or every button in a dialog would seem covered. This holds for every app |
+
+**Limits**
+
+- A widget's `Key` never leaves the app. Only `Semantics(identifier:)` arrives as a test id.
+- A switch or button without a name of its own stays nameless. Its text may be part of the card around it.
+- Anything painted without `Semantics` doesn't exist for the plugin, such as a game or a chart.
+- Parts of an app that are Flutter inside a native app, and native views inside a Flutter app, haven't been tried.
+
+Pictures that can be tapped count as buttons in every app, not only in Flutter.
+
 ## Rotation, keyboard, permissions and closing apps
 
 - **Rotating:** Android counts quarter turns from how the device is built. That is upright for phones and sideways for many tablets, so a turn number alone doesn't say which way is up. The helper compares width and height first. The next test starts the way the device was before the first one, which isn't always portrait.
@@ -182,6 +219,17 @@ Swipes start where nothing overlaps, so they don't begin on a bar that would not
   - Nothing depends on these times. On a slow device the note can be missing or mistaken, but the test does the same either way. **Never turn it into a second tap:** a slow app may still be handling the first.
 - **`uninstallApp()`, `terminateApp()` and `launchApp()`** use the `appId` option when they get no app id, never whichever app is on the screen.
 
+## Location, files and two-factor codes
+
+- **What a test changes on the device is undone when the next test starts** (`Session.startTest`), and when Cypress ends, even by a crash (`AndroidDriver.runOnExit`: the helper on the device does it). Anything new that changes the device has to do both.
+- **`setLocation()`** stands in for the device's `gps` and `network` sources, through Android's own mock locations. The combined source that most apps use follows those two. The helper repeats the location every second, because an app that starts listening later never hears of one that was reported once. Android marks it as simulated, and apps can check that. The emulator's own `geo fix` isn't marked, but works on emulators only, and there is no way to read the old location to put it back. What a server works out from the device's IP address isn't touched. That needs a VPN or proxy.
+- **`addFile()`** copies the file, then asks Android to list it. It writes down what it added in a list on the device, and removes only that. The date is set to now, so the file comes first in pickers.
+  - On a device without any photos, Android's file picker remembers that there are none. If it runs in the background while the first photo arrives, it goes on leaving photos out. So the plugin ends it first, only if it is in the background.
+  - The photo picker shows no file names, only "Photo taken on" and a date. The file picker shows names.
+- **`totp()`** runs in Node and follows RFC 6238. The secret never appears in the Cypress log or in an error.
+- **Touches say that they are a finger** (`Device.java`). Without that, Android's file picker ignored every tap on a file, without an error.
+- **After an update that asks for more permissions**, Android can leave the new ones out of an app's list of answers until something answers them. `permissions.ts` therefore also reads what the app asks for.
+
 ## What has been tested
 
 | | |
@@ -191,16 +239,19 @@ Swipes start where nothing overlaps, so they don't begin on a bar that would not
 | Two apps side by side on a tablet | By hand: a search and a tap in the app that has the focus. No test for it yet |
 | Real apps | Wikipedia, on the phone and both tablets. Joplin, on two phones and the sideways tablet. Android's Settings and Files for the choice of list only |
 | React Native | Joplin 3.7.15 (React Native 0.86) only: notes, a web editor, settings, dialogs and a side menu. No long React Native feed yet. Bluesky was opened too, but shows nothing without an account |
+| Flutter | Ente Auth 4.4.27 and LocalSend 1.19.1 only: forms, menus, dialogs, tabs, settings, a very long page and turning the device. No maps, games, or web pages inside a Flutter app |
+| Location, files | The demo app on phones and a tablet, with Android's photo and file pickers. No real app yet |
+| Two-factor codes | The values in RFC 6238, and the codes that Ente Auth shows: SHA1, SHA256 and SHA512, 6 and 8 digits, 30 and 60 seconds. No login to a real service yet |
 | Not tested | Other Android versions, physical devices, foldables, apps in floating windows, iOS |
 
 ## How to check a change
 
-`npm run test:unit` needs no device. `npm run cy:run` runs the demo app. `npm run cy:must-fail` has to fail in every test, with a readable message. `npm run cy:wikipedia` and `npm run cy:joplin` run real apps.
+`npm run test:unit` needs no device. `npm run cy:run` runs the demo app. `npm run cy:must-fail` has to fail in every test, with a readable message. `npm run cy:wikipedia`, `cy:joplin`, `cy:ente` and `cy:localsend` run real apps.
 
 - Prove a new test by watching it fail on the old code.
 - Run changes to swiping, lists or rotation on a tablet too. Create one in Android Studio > Device Manager, and choose it with `ANDROID_SERIAL=emulator-5556 npm run cy:run`. Without one, a second phone emulator can pass for an upright tablet: `adb -s emulator-5556 shell "wm size 1600x2560; wm density 320"`, and `wm size reset; wm density reset` afterwards.
 - Tests must not count on how much fits on the screen. A carousel that has to be swiped on a phone can fit on a tablet.
-- `demo-app/` has the awkward screens, opened by link: `page`, `feed`, `web`, `web?inner`, `panes` and `floating`. Add one when you find a layout that breaks.
+- `demo-app/` has the awkward screens, opened by link: `page`, `feed`, `web`, `web?inner`, `panes`, `floating`, `location` and `files`. Add one when you find a layout that breaks.
 - Every example in [examples.md](examples.md) is a test in `cypress/e2e/examples.cy.js`, and a unit test compares the two.
 - Rebuild after changing Java: `npm run build:helper` or `npm run build:demo`.
 - Stop extra emulators when you're done. With several running, a plain `npm run cy:open` doesn't know which to use.

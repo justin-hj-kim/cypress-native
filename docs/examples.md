@@ -22,6 +22,9 @@ beforeEach(() => {
 - [Double tap and long press](#double-tap-and-long-press)
 - [Type, copy and close the keyboard](#type-copy-and-close-the-keyboard)
 - [Permission alerts](#permission-alerts)
+- [Location](#location)
+- [Photos and files](#photos-and-files)
+- [Two-factor codes](#two-factor-codes)
 - [Open, close, install and remove apps](#open-close-install-and-remove-apps)
 - [Turn the device and take pictures](#turn-the-device-and-take-pictures)
 
@@ -201,6 +204,53 @@ it('answers a permission alert', () => {
   cy.mobile.getByRole('button', { name: 'Turn on notifications' }).tap()
   cy.mobile.getByRole('button', { name: 'Allow', exact: true }).tap()
   cy.mobile.getByText('Notifications are on').should('be.visible')
+})
+```
+
+## Location
+
+```js
+it('tells the app that the device is somewhere else', () => {
+  cy.mobile.setLocation({ latitude: 48.8584, longitude: 2.2945 })
+  cy.mobile.openUrl('cypress-native-demo://location')
+  cy.mobile.getByTestId('gps').should('have.text', 'gps: 48.8584, 2.2945')
+})
+```
+
+## Photos and files
+
+Android's own pickers are screens like any other, so the test taps its way through them.
+
+```js
+it('chooses a photo from the library', () => {
+  cy.mobile.addFile('cypress/fixtures/receipt.png')
+  cy.mobile.openUrl('cypress-native-demo://files')
+  cy.mobile.getByText('Choose photo').tap()
+  cy.mobile.getByLabel('Photo taken on').first().tap()                 // the newest one comes first
+  cy.mobile.getByText('Done').tap()
+  cy.mobile.getByTestId('status').should('contain.text', '6790 bytes, image/png')
+})
+```
+
+```js
+it('chooses a document by its name', () => {
+  cy.mobile.addFile("cypress/fixtures/order's list.csv")
+  cy.mobile.openUrl('cypress-native-demo://files')
+  cy.mobile.getByText('Choose document').tap()
+  cy.mobile.getByText("order's list.csv").tap()
+  cy.mobile.getByTestId('status').should('contain.text', "Chose order's list.csv")
+})
+```
+
+## Two-factor codes
+
+Use a test account, and keep its secret out of your repository, for example in `Cypress.env()`.
+
+```js
+it('types the code that an authenticator app would show', () => {
+  cy.mobile.totp('JBSW Y3DP EHPK 3PXP').then((code) => {               // the setup key of a test account
+    cy.mobile.getByTestId('email').type(code).should('have.value', code)
+  })
 })
 ```
 

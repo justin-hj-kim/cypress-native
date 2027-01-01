@@ -287,8 +287,18 @@ final class Device {
     }
 
     private void touch(int action, long downTime, float x, float y, boolean waitForApp) {
-        MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0);
-        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        // Has to say that it is a finger. Some lists, such as the one in Android's file picker, ignore anything else.
+        MotionEvent.PointerProperties finger = new MotionEvent.PointerProperties();
+        finger.id = 0;
+        finger.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerCoords at = new MotionEvent.PointerCoords();
+        at.x = x;
+        at.y = y;
+        at.pressure = action == MotionEvent.ACTION_UP ? 0 : 1;
+        at.size = 1;
+        MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1,
+                new MotionEvent.PointerProperties[] {finger}, new MotionEvent.PointerCoords[] {at},
+                0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
         boolean delivered = ui.injectInputEvent(event, waitForApp);
         event.recycle();
         if (!delivered) throw new IllegalStateException("Android rejected the touch at " + x + "," + y);

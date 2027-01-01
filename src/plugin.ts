@@ -1,8 +1,9 @@
 import { AndroidDriver } from './android/android-driver'
 import type { HideKey, MobileDriver, Permissions } from './driver/types'
-import { CONNECT_TASK, type Connection } from './protocol'
+import { CONNECT_TASK, TOTP_TASK, type Connection } from './protocol'
 import { startServer } from './server'
 import { Session } from './session'
+import { freshTotp, type TotpOptions } from './totp'
 
 export type { MobileDriver } from './driver/types'
 
@@ -56,6 +57,9 @@ export function cypressNative(
   let connection: Promise<Connection> | undefined
   on('task', {
     [CONNECT_TASK]: () => (connection ??= startServer((...args) => session.handle(...args)).then((s) => s.connection)),
+    // Needs no device. Answers with the error, since Cypress would repeat the secret in its own message.
+    [TOTP_TASK]: ({ secret, options }: { secret: string; options?: TotpOptions }) =>
+      freshTotp(secret, options).then((code) => ({ code }), (error: Error) => ({ error: error.message })),
   })
   on('after:run', () => session.close())
   return config

@@ -114,6 +114,9 @@ export function nodeOf(element: Element | undefined): MobileNode | undefined {
   return element && nodes.get(element)
 }
 
+/** What stands for the same native element now. One that was gone for a moment, such as behind the keyboard, is a new one. */
+export const currentElement = (element: HTMLElement): HTMLElement => elements.get(nodes.get(element)?.id ?? '') ?? element
+
 export function targetOf(node: MobileNode): Target {
   return { id: node.id, testId: node.testId, text: node.text, label: node.label, editable: node.role === 'textbox' }
 }

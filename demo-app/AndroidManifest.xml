@@ -4,6 +4,8 @@
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
   <application android:label="Cypress Native Demo" android:theme="@style/App" android:debuggable="true"
       android:usesCleartextTraffic="true">
     <activity android:name=".LoginActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
@@ -31,6 +33,15 @@
         <data android:scheme="cypress-native-demo" android:host="panes" />
         <data android:scheme="cypress-native-demo" android:host="floating" />
         <data android:scheme="cypress-native-demo" android:host="slow" />
+      </intent-filter>
+    </activity>
+    <activity android:name=".DeviceActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="cypress-native-demo" android:host="location" />
+        <data android:scheme="cypress-native-demo" android:host="files" />
       </intent-filter>
     </activity>
   </application>

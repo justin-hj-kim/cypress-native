@@ -17,4 +17,7 @@
   <item name="late" type="id" />
   <item name="opener" type="id" />
   <item name="opened" type="id" />
+  <item name="gps" type="id" />
+  <item name="fused" type="id" />
+  <item name="network" type="id" />
 </resources>

@@ -1,9 +1,10 @@
-import type { HideKey, LaunchOptions, Orientation, SwipeDirection } from '../driver/types'
+import type { GeoLocation, HideKey, LaunchOptions, Orientation, SwipeDirection } from '../driver/types'
 import { describe, describeArguments, matches, methodName, type Locator, type Match, type TextOptions } from '../locator'
-import type { ElementAction, Request } from '../protocol'
+import { TOTP_TASK, type ElementAction, type Request } from '../protocol'
+import type { TotpOptions } from '../totp'
 import { connect, requireFresh, send, startPolling, stopPolling } from './client'
 import { parseKeys } from './keys'
-import { layoutSize, markTouch, mirroredElements, nodeOf, targetOf } from './mirror'
+import { currentElement, layoutSize, markTouch, mirroredElements, nodeOf, targetOf } from './mirror'
 
 type Role = 'button' | 'textbox' | 'checkbox' | 'switch' | 'radio' | 'img' | 'slider' | 'progressbar' | 'combobox' |
   'list' | 'grid' | 'heading'
@@ -48,6 +49,15 @@ export interface MobileCommands {
   swipeUntil(direction: SwipeDirection, target: SwipeTarget, options?: SwipeUntilOptions): Element
   /** Turns the device. Each test starts in portrait again. */
   rotate(orientation: Orientation): Cypress.Chainable<void>
+  /** Tells apps that the device is there, until the next test. Works for apps that may use the location. */
+  setLocation(location: GeoLocation): Cypress.Chainable<void>
+  /**
+   * Puts a file on the device for the app to pick: photos and videos with the camera's, anything else in Downloads.
+   * The path is relative to the project. The next test starts without it.
+   */
+  addFile(path: string): Cypress.Chainable<void>
+  /** Yields the code that an authenticator app would show for this secret. */
+  totp(secret: string, options?: TotpOptions): Cypress.Chainable<string>
   back(): Cypress.Chainable<void>
   home(): Cypress.Chainable<void>
   /** Presses back to hide the keyboard, if it is showing. Pass another `key` for apps where that does not work. */
@@ -77,6 +87,7 @@ declare global {
       mobileFind(locator: unknown, options?: { timeout?: number }): Chainable<JQuery<HTMLElement>>
       mobileSeek(locator: unknown, options?: FindOptions): Chainable<void>
       mobileSwipeUntil($within: unknown, direction: SwipeDirection, locator: unknown, options?: SwipeUntilOptions): Chainable<void>
+      mobileTotp(secret: string, options?: TotpOptions): Chainable<string>
       mobileRequest(name: string, message: string, request: unknown): Chainable<void>
     }
   }
@@ -259,7 +270,7 @@ function act(
       if (response.status === 'ok') {
         if (response.closedKeyboard) log.set('message', [message, CLOSED_KEYBOARD].filter(Boolean).join(' '))
         log.snapshot('after').end()
-        return Cypress.$(element) as unknown as JQuery<HTMLElement>
+        return Cypress.$(currentElement(element)) as unknown as JQuery<HTMLElement>
       }
       const fail = (reason: string) =>
         failure(`cy.${name}() could not act on ${what} within ${timeout} ms: ${reason}.`, log, stack)
@@ -373,7 +384,20 @@ Cypress.Commands.add('mobileRequest', (name: string, message: string, request: u
   }).then(() => { log.snapshot().end() })
 })
 
-const request = (name: string, message: string, body: Request) => cy.mobileRequest(name, message, body)
+Cypress.Commands.add('mobileTotp', (secret: string, options?: TotpOptions) => {
+  const stack = invocationStack()
+  const log = Cypress.log({ name: 'totp', message: '', autoEnd: false, type: 'parent' } as Partial<Cypress.LogConfig>)
+  const timeout = (options?.period ?? 30) * 1000 + ANSWER_MARGIN
+  return cy.task<{ code?: string; error?: string }>(TOTP_TASK, { secret: String(secret ?? ''), options }, { log: false, timeout })
+    .then(({ code, error }) => {
+      if (!code) throw failure(`cy.mobile.totp() failed: ${error}.`, log, stack)
+      log.set('message', code).end()
+      return cy.wrap(code, { log: false })
+    })
+})
+
+const request = (name: string, message: string, body: Request) =>
+  cy.mobileRequest(name, message, { ...body, isolate: Cypress.config('testIsolation') ? currentTest : undefined })
 function locate(locator: Locator, { timeout, autoSwipe }: FindOptions = {}): Element {
   if (autoSwipe !== false) cy.mobileSeek(locator, { timeout })
   return cy.mobileFind(locator, { timeout })
@@ -383,8 +407,7 @@ const mobile: MobileCommands = {
   launchApp(first?: string | LaunchOptions, second?: LaunchOptions) {
     const appId = typeof first === 'string' ? first : undefined
     const options = typeof first === 'object' ? first : second
-    const isolate = Cypress.config('testIsolation') ? currentTest : undefined
-    return request('launchApp', appId ?? '', { op: 'launchApp', appId, options, isolate })
+    return request('launchApp', appId ?? '', { op: 'launchApp', appId, options })
   },
   installApp: (path) => request('installApp', path, { op: 'installApp', path }),
   uninstallApp: (appId) => request('uninstallApp', appId ?? '', { op: 'uninstallApp', appId }),
@@ -399,6 +422,9 @@ const mobile: MobileCommands = {
     request('swipe', direction, { op: 'swipe', direction, distance, durationMs }),
   swipeUntil: (direction, target, options) => swipeUntil(undefined, direction, target, options),
   rotate: (orientation) => request('rotate', orientation, { op: 'rotate', orientation }),
+  setLocation: (location) => request('setLocation', `${location?.latitude}, ${location?.longitude}`, { op: 'setLocation', location: location ?? {} }),
+  addFile: (path) => request('addFile', path, { op: 'addFile', path }),
+  totp: (secret, options) => cy.mobileTotp(secret, options),
   back: () => request('back', '', { op: 'back' }),
   home: () => request('home', '', { op: 'home' }),
   hideKeyboard: ({ key } = {}) => request('hideKeyboard', key ?? '', { op: 'hideKeyboard', key }),

@@ -79,10 +79,14 @@ export type SwipeDirection = 'up' | 'down' | 'left' | 'right'
 
 export type Orientation = 'portrait' | 'landscape'
 
+/** In degrees. `accuracy` is in meters, 5 by default. */
+export interface GeoLocation { latitude: number; longitude: number; accuracy?: number }
+
 /** What to press to hide the keyboard, for apps where the usual way does not work. */
 export type HideKey = 'back' | 'escape' | 'enter'
 
-export type SpecialKey = 'enter' | 'backspace' | 'del' | 'selectAll'
+/** "end" moves the cursor to the end of all text. */
+export type SpecialKey = 'enter' | 'backspace' | 'del' | 'selectAll' | 'end' | 'paste'
 
 /**
  * Everything a platform has to provide. Android emulators implement it today;
@@ -126,6 +130,15 @@ export interface MobileDriver {
   hideKeyboard(key?: HideKey): Promise<void>
   /** Without an orientation, back to how the device was before the first test. Not every device starts upright. */
   rotate(orientation?: Orientation): Promise<void>
+  /**
+   * Tells apps that the device is somewhere else, until it is called without a location. Has to keep reporting it, like a
+   * real GPS does, or an app that starts listening later never hears of it. Leave out where the platform cannot.
+   */
+  setLocation?(location?: GeoLocation): Promise<void>
+  /** Copies a file to where apps look for it: photos and videos with the camera's, others with the downloads. */
+  addFile?(path: string): Promise<void>
+  /** Removes what addFile() added, and nothing else. */
+  removeAddedFiles?(): Promise<void>
   back(): Promise<void>
   home(): Promise<void>
   /** Full-resolution PNG. */

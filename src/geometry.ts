@@ -118,7 +118,8 @@ function overlaps({ roots }: Snapshot, path: Path): Bounds[] {
   const size = ([, , width, height]: Bounds) => width * height
   for (const other of paths([root])) {
     const node = last(other)
-    if (!node.visible) continue
+    // No swipe gets anything out from under a layer over the whole screen, such as the one that closes a dialog.
+    if (!node.visible || String(intersect(node.bounds, root.bounds)) === String(root.bounds)) continue
     // A bar can be a plain box, but so can the frame around the whole page.
     if (!takesTouches(node) && size(node.bounds) >= FILLS * size(root.bounds)) continue
     const fork = other.findIndex((above, i) => above.id !== path[i]?.id)

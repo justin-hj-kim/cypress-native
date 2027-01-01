@@ -115,6 +115,35 @@ it('answers a permission alert', () => {
   cy.mobile.getByText('Notifications are on').should('be.visible')
 })
 
+it('tells the app that the device is somewhere else', () => {
+  cy.mobile.setLocation({ latitude: 48.8584, longitude: 2.2945 })
+  cy.mobile.openUrl('cypress-native-demo://location')
+  cy.mobile.getByTestId('gps').should('have.text', 'gps: 48.8584, 2.2945')
+})
+
+it('chooses a photo from the library', () => {
+  cy.mobile.addFile('cypress/fixtures/receipt.png')
+  cy.mobile.openUrl('cypress-native-demo://files')
+  cy.mobile.getByText('Choose photo').tap()
+  cy.mobile.getByLabel('Photo taken on').first().tap()                 // the newest one comes first
+  cy.mobile.getByText('Done').tap()
+  cy.mobile.getByTestId('status').should('contain.text', '6790 bytes, image/png')
+})
+
+it('chooses a document by its name', () => {
+  cy.mobile.addFile("cypress/fixtures/order's list.csv")
+  cy.mobile.openUrl('cypress-native-demo://files')
+  cy.mobile.getByText('Choose document').tap()
+  cy.mobile.getByText("order's list.csv").tap()
+  cy.mobile.getByTestId('status').should('contain.text', "Chose order's list.csv")
+})
+
+it('types the code that an authenticator app would show', () => {
+  cy.mobile.totp('JBSW Y3DP EHPK 3PXP').then((code) => {               // the setup key of a test account
+    cy.mobile.getByTestId('email').type(code).should('have.value', code)
+  })
+})
+
 it('closes the app and opens it again', () => {
   cy.mobile.terminateApp()                                             // your app, from the appId option
   cy.mobile.launchApp()                                                // same test, so its data is still there

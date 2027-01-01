@@ -26,9 +26,15 @@ function answerFor(name: string, permissions: Permissions): PermissionAnswer {
  */
 export function permissionCommands(appId: string, dump: string, permissions: Permissions, resetAsked: boolean): string[] {
   const app = shellQuote(appId)
-  const section = /runtime permissions:\n((?:\s+[\w.]+: granted=.*\n?)*)/.exec(dump)?.[1] ?? ''
+  const section = (name: string) => new RegExp(`${name} permissions:\\n((?:\\s+[\\w.]+(?:: \\w+=.*)?\\n)*)`).exec(`${dump}\n`)?.[1] ?? ''
+  const runtime = [...section('runtime').matchAll(/([\w.]+): granted=(true|false), flags=\[([^\]]*)\]/g)]
+  // After an update that asks for more, Android can leave the new ones out until something answers them.
+  const listed = new Set([...section('install').matchAll(/([\w.]+): /g), ...runtime].map(([, name]) => name))
+  const missing = [...section('requested').matchAll(/^\s+([\w.]+)/gm)].map(([, name]) => name).filter((name) => !listed.has(name))
   const commands: string[] = []
-  for (const [, permission, granted, flags] of section.matchAll(/([\w.]+): granted=(true|false), flags=\[([^\]]*)\]/g)) {
+  for (const [permission, granted, flags] of [
+    ...runtime.map(([, ...fields]) => fields), ...missing.map((name) => [name, 'false', '']),
+  ]) {
     const answer = answerFor(permission.split('.').pop()!, permissions)
     const isGranted = granted === 'true'
     const isFixed = /\bUSER_FIXED\b/.test(flags)
@@ -47,5 +53,6 @@ export function permissionCommands(appId: string, dump: string, permissions: Per
       }
     }
   }
-  return commands
+  // Fails for those that no one can answer, such as ones for system apps only.
+  return missing.length ? commands.map((command) => `${command} 2>/dev/null || true`) : commands
 }
